@@ -2,15 +2,232 @@
 
 | Component | Version |
 |-----------|---------|
-| Kit stamp (`VERSION`) | **2026-11-17** |
-| Client version (`CLIENT_VERSION`) | **1.1.2** |
-| Server version (`SERVER_VERSION`) | **1.1.2** |
+| Kit stamp (`VERSION`) | **2026-12-11** |
+| Client version (`CLIENT_VERSION`) | **1.3.0** |
+| Server version (`SERVER_VERSION`) | **1.3.0** |
 | Python (dev + client + plugin venvs) | **3.11.7** |
 | `PLUGIN_API_VERSION` / `api_version` in `plugin.toml` | **1** |
 | Package `version` in `plugin.toml` | **required on upload** (`MAJOR.MINOR.PATCH`) |
 | PySide6 in client | 6.11.x |
 | Default API port (NAS) | **32772** |
 | Kit zip on NAS storage | `assets/dev-kit.zip` |
+
+## 2026-12-11 — Version **1.3.0** (scripts fixes)
+
+- `CLIENT_VERSION` **1.3.0** and `SERVER_VERSION` **1.3.0**
+  (`min_server_version` **1.3.0**): redeploy the API before installing the
+  client. `PLUGIN_API_VERSION` stays **1**; existing plugins keep working.
+- `setup-dev.sh` now reads the Python override from **`NR_PYTHON_VERSION`**
+  only. It used to read `PYTHON_VERSION`, which Python Docker images and CI
+  runners already export, so it installed the wrong Python (e.g. 3.11.18)
+  and setup failed. `setup-dev.ps1` is unchanged.
+- `new-plugin.sh` is executable in the kit zip.
+- `assemble-kit.sh` (macOS / Linux) builds the same layout as
+  `assemble-kit.ps1`; it needs `rsync` and `zip`.
+
+## 2026-12-10 — `on_form_changed`: live Add/Edit draft
+
+- New optional hook **`on_form_changed(api, context, ui, *, changed_fields,
+  draft, variant_id, form_mode)`**. The host calls it after each user edit in
+  an open Add / Edit / Duplicate form (debounced, only when the draft really
+  changed). It may return `suggested_values`, applied like `on_file_chosen`.
+- See GUIDE (`on_form_changed`) and `examples/form_change_watch`.
+
+## 2026-12-10 — Plugins target what users see: names, never internal keys
+
+Users never see the internal keys of tables, subtypes, attributes and
+links, so plugin targeting no longer reads them either. New elements get
+opaque keys (`tbl_…`, `sub_…`, `att_…`, `lnk_…`) that are never built from
+the name. Existing keys do not change.
+
+- **`entity_keys`** (manifest name unchanged) lists **table names** as shown
+  in the UI, case-insensitive. A table's internal key no longer matches.
+  Renaming the table therefore stops the plugin from applying to it.
+- **`variant_keys`** in `[[plugin.when]]` lists **subtype names**. The
+  subtype key no longer matches.
+- **`[[plugin.when.fields]]`** names the attribute with **`label = "..."`**
+  (the label shown in the UI). `key` / `field` are still read, but as a
+  label, never as a field key.
+- **`field_key_for_label(..., variant=...)`** takes the subtype **name**. The
+  fallback to the selection's subtype uses `primary_variant_label`.
+- New **`entity_id_for_label(name)`**. `entity_id_for_key` is deprecated.
+- Deprecated, kept for this `api_version` (do not compare them to names):
+  `PluginContext.entity_key`, `PluginContext.primary_variant_key`,
+  `PluginRecord.variant_key`, and the `entity_key` / `variant_key` fields of
+  schema rows. They will be removed with a later `api_version`.
+- Unchanged: `PluginRecord.data` is still keyed by field key, and
+  `get_field`, `list_files`, `folder_tree`… still take a field key. Get it
+  with `field_key_for_label` and treat it as an opaque handle.
+
+## 2026-12-09 — Kit layout: `dev-kit/` is read only, plugins live next to it
+
+- **Rule:** the `dev-kit/` folder must never be modified. Each plugin is
+  developed in its own folder **next to** `dev-kit/` (same parent folder),
+  named after the plugin id. The old flat layout ("this folder is the
+  plugin") is gone.
+- The starter `plugin.toml` / `main.py` / `requirements.txt` moved to
+  `templates/starter/`. The kit root no longer has a `plugin.toml`, and
+  `requirements-dev.txt` was removed (an optional one can live in the plugin
+  folder).
+- **Download dev-kit…** asks for the plugin id and creates `dev-kit/` plus
+  the plugin folder beside it. An existing plugin folder is left unchanged;
+  an existing `dev-kit/` is replaced.
+- New `new-plugin.ps1` / `.sh` creates `../<plugin_id>/` from the starter.
+- `setup-dev`, `smoke-worker` and `prepare-publish` act on the plugin folder
+  (current folder, or `-Plugin <path>` / a folder argument). They refuse a
+  plugin inside `dev-kit/` or anywhere other than next to it. They write only
+  into the plugin folder: `tools/`, `.python/`, `.uv-cache/`, `.venv/`,
+  `.pycache/` and `publish/`. The SDK is linked into `.venv` with a `.pth`
+  file instead of an editable install.
+- `assemble-kit -OutputDir <parent>` creates `<parent>/dev-kit/` +
+  `<parent>/<PluginId>/`.
+- Publish / download of the kit zip now require
+  `templates/starter/plugin.toml`. Older kits are rejected: rebuild with
+  `assemble-kit` and **Publish dev-kit to server…** again.
+- The per-row **Download for editing** action of the Plugins tab was removed.
+
+## 2026-12-08 — Kit (SDK fix: `watched_records`)
+
+- `PluginContext.watched_records` raised `TypeError` (duplicated
+  `@property`). It now returns `selected_records` when `row_scope =
+  "selection"` and `table_records` when `row_scope = "table"`.
+- Multi-row selection is unchanged: every selected row is in
+  `context.selected_records`, field values in `record.data`. Use
+  `selection_mode = "multiple"` (2+ rows) or `"one_or_more"` (1+ rows).
+- `CLIENT_VERSION` **1.2.4**, `SERVER_VERSION` **1.2.1** (no server
+  change). `PLUGIN_API_VERSION` stays **1**.
+
+## 2026-11-24 — Version **1.2.4** (table opens before plugins)
+
+- `CLIENT_VERSION` **1.2.4**; `SERVER_VERSION` stays **1.2.1** (no server
+  change, no redeploy; `min_server_version` **1.2.1**).
+- Opening a table that has plugins no longer waits for those plugins.
+  The tab is shown first, like a table with no plugins. Workers start on
+  a background thread (same idea as loading the table rows). Buttons are
+  painted on the interface thread once the workers are ready.
+- A row click during that startup does not start a worker on the interface
+  thread. The buttons follow the selection that is current when they appear.
+- SDK unchanged (`PLUGIN_API_VERSION` **1**). One read-only token per
+  signed-in user, still not one token per button.
+
+## 2026-11-24 — Version **1.2.3** (plugin buttons in the background)
+
+- `CLIENT_VERSION` **1.2.3**; `SERVER_VERSION` stays **1.2.1** (no server
+  change, no redeploy; `min_server_version` **1.2.1**).
+- Plugin buttons are decided off the interface thread. `row_scope =
+  "selection"` (default) watches the selected rows; `row_scope = "table"`
+  watches the rows loaded for the current table. If none match, nothing
+  is drawn.
+- One read-only token per signed-in user, minted at login or plugin
+  install and reused. Button display does not request another token.
+  The worker keeps its HTTP connection until that token changes.
+- A button row is rebuilt only when its button count changes or a button
+  wraps. Otherwise the buttons stay and the click action is updated.
+  The shared button stylesheet is set once on the zone container.
+
+## 2026-11-23 — Version **1.2.2** (macOS plugin development and packaged Mac app)
+
+- `CLIENT_VERSION` **1.2.2**; `SERVER_VERSION` stays **1.2.1** (no server
+  change, no redeploy; `min_server_version` **1.2.1**).
+- **Dev-kit on macOS / Linux**:
+  - `prepare-publish.sh` reads `entry` / `selection_mode` with POSIX
+    classes (`[[:space:]]`); BSD `sed` on macOS used to read the whole line
+    as the entry.
+  - `setup-dev.sh` unpacks uv with `--strip-components=1` and checks that
+    the binary exists.
+  - All `.sh` scripts are stored executable (git mode `100755`);
+    `.gitattributes` forces LF line endings for `*.sh`, so a Windows
+    checkout no longer produces CRLF scripts that bash cannot run.
+  - **Download dev-kit…** restores Unix file modes from the zip; `.sh`
+    files are made executable even when the zip was made on Windows.
+  - Maintainers: new `plugins/assemble-kit.sh` (bash port of
+    `assemble-kit.ps1`: `--output-dir`, `--plugin-id`, `--zip-path`,
+    `--force`; the zip keeps Unix modes).
+  - README / DEVELOPMENT docs list the macOS commands.
+- **Packaged Mac app** (plugin workers):
+  - `host_python` is a relocatable copy of the uv-managed Python, never a
+    venv (a venv pointed at the build Mac and failed elsewhere). The
+    `.app` bundle gets its own `host_python`; the build checks both.
+  - Workers whose venv has its own PySide6 no longer inherit the app's
+    `QT_PLUGIN_PATH` / `QML2_IMPORT_PATH` or its `Frameworks` folder in
+    `DYLD_LIBRARY_PATH`. Fixes *Could not load the Qt platform plugin
+    "cocoa"* (two Qt copies in one process).
+  - The app no longer puts its own `Frameworks` (SDK, PySide6) on the
+    worker's `PYTHONPATH`; the SDK is synced into the plugin venv instead.
+    Fixes workers that died on start (`libshiboken`), so plugin buttons
+    never appeared.
+  - Plugin venv interpreters are no longer resolved through the
+    `bin/python` symlink to the base Python (`NR_PLUGIN_PYTHON`, SDK sync
+    target), which lacked the plugin's packages.
+- **Plugin authors — action needed on macOS**: a plugin that shows dialogs
+  (`show_message`, `show_info`, `show_table`, `open_window`, `run_task`
+  busy window) must list `PySide6==6.11.1` in `requirements.txt`. The Mac
+  app does not lend its Qt to workers; without PySide6 those calls are
+  skipped without a message. Build file paths with `pathlib` / `os.path.join`,
+  never a hard-coded `"\\"`: on macOS a backslash is part of the file name.
+- **Security**: unchanged — plugins stay read-only (`PLUGIN_READONLY_OPS`
+  still **25** ops), `PLUGIN_API_VERSION` stays **1**. Workers are more
+  isolated than before (no app packages on their import path).
+- Kit stamp refreshed; SDK unchanged.
+
+## 2026-11-20 — Version **1.2.1** (Manage subtypes / actions responsiveness)
+
+- `CLIENT_VERSION` **1.2.1** and `SERVER_VERSION` **1.2.1**. Additive
+  migration `idx_audit_log_table_record` plus a faster subtype-history
+  query — redeploy the server before publishing the client
+  (`min_server_version` **1.2.1**).
+- Desktop only: Manage subtypes opens immediately (schema-manage bundle
+  loads on a dedicated connection); history is debounced and loaded off
+  the UI thread; Manage actions history is async; saving automatic
+  actions adopts the local schema-touch so the poller does not rebuild
+  every table tab; filterable combo and help-tip overlays ignore deferred
+  callbacks after the widget is deleted.
+- **Purge**: unchanged from 1.2.0 (Schema trash restore window, preview
+  counts for automatic actions and journal, four rule hosts).
+- **Security**: unchanged — plugins stay read-only (`PLUGIN_READONLY_OPS`
+  still **25** ops; automation save/history/purge still blocked). User
+  rights (`can_run_purge`, `can_change_retention`, schema/actions flags)
+  unchanged. `PLUGIN_API_VERSION` stays **1**.
+- Kit stamp refreshed; SDK re-synced (no SDK API change).
+
+## 2026-11-20 — Version **1.2.0** (table actions, tab hiding, purge, publish)
+
+- `CLIENT_VERSION` **1.2.0** and `SERVER_VERSION` **1.2.0** (new invoke ops,
+  new `/preferences/hidden-shell-tabs` and `/preferences/shell-tabs/{tab_key}`
+  routes, table `user_shell_tab_preference` created on first use). `min_server_version` is **1.2.0**: redeploy
+  the server image before publishing the client. The API now refuses to
+  publish a client that needs a newer server than itself.
+- **Table-level automatic actions** (Tables tab → **Manage actions…**). They
+  run for every subtype and live on shared reference attributes
+  (`entity_field.config`) or, without a reference, on the table itself
+  (`entity_def.config["automation_rules"]`, host key `__table__`). A table
+  rule without a reference can also update the current row. Subtype rules
+  are unchanged and cannot overwrite table rules.
+- Plugins: still **read-only**. The SDK blocks the new ops
+  (`save_entity_automation_rules`, `list_entity_automation_rule_history`,
+  `list_entity_automation_rule_item_history`,
+  `preview_entity_automation_rule_change_kinds`) and the server whitelist
+  does not list them. `get_entity_def` / `list_entity_defs` may now return
+  `config["automation_rules"]`; treat it as opaque host data.
+  `PLUGIN_API_VERSION` stays **1**; whitelist stays **25** read ops.
+- Rights: table-rule history needs **Create / edit tables** or **Create /
+  edit subtypes** (subtype-rule history still needs the subtype right).
+  Saving table rules needs the action right matching each change
+  (create / edit / delete-restore), plus view access to that table.
+- **Purge**: one scan covers the four places rules are stored (subtype and
+  table reference attributes, subtypes, tables). The Home purge preview now
+  counts automatic actions (it always showed 0 before) and journal entries.
+  Tables, subtypes, attributes, and automatic actions stay restorable for
+  the **Schema trash** window (they were checked against the Records
+  window while the purge used Schema trash). The server also refuses to
+  restore a rule past that window.
+- Home → **Tabs** hides Tree / Plugins / Team / Inventory per account
+  (Plugins still needs plugin rights). New date picker in forms.
+- Build: `build-windows.ps1 -Zip` / `build-macos.sh --zip` write and check
+  the publish zip. `scripts/publish_client_release.py` checks the zip and the
+  server version before uploading (`--dry-run` stops there). Home →
+  **Publish client…** does the same checks and pre-fills notes from the zip.
+- Kit stamp refreshed; SDK re-synced.
 
 ## 2026-11-17 — Version **1.1.2** (reference conversion, Related rows refresh)
 

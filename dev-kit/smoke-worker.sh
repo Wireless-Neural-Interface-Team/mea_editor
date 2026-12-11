@@ -1,30 +1,33 @@
 #!/usr/bin/env bash
 # Smoke test: load the plugin entry in an isolated worker subprocess.
-# Usage: chmod +x smoke-worker.sh && ./smoke-worker.sh
+#
+# Usage (from the plugin folder, next to dev-kit/):
+#   ../dev-kit/setup-dev.sh        # first time
+#   ../dev-kit/smoke-worker.sh
+# Or: ./dev-kit/smoke-worker.sh ./my_plugin
+# Optional env: ENTRY=main.py PLUGIN_ID=my_plugin
 
 set -euo pipefail
-ROOT="$(cd "$(dirname "$0")" && pwd)"
-cd "$ROOT"
+KIT_ROOT="$(cd "$(dirname "$0")" && pwd -P)"
+# shellcheck source=kit-common.sh
+source "$KIT_ROOT/kit-common.sh"
+resolve_plugin_root "${1:-}"
+ROOT="$PLUGIN_ROOT"
 
 VENV_PYTHON="$ROOT/.venv/bin/python"
 ENTRY="${ENTRY:-}"
 PLUGIN_ID="${PLUGIN_ID:-}"
 
 if [[ ! -x "$VENV_PYTHON" ]]; then
-  echo "Missing .venv/. Run ./setup-dev.sh first." >&2
-  exit 1
-fi
-
-if [[ ! -f "$ROOT/plugin.toml" ]]; then
-  echo "Missing plugin.toml" >&2
+  echo "Missing .venv/ in $ROOT. Run ../dev-kit/setup-dev.sh first." >&2
   exit 1
 fi
 
 if [[ -z "$PLUGIN_ID" ]]; then
-  PLUGIN_ID="$(sed -n 's/^id[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/plugin.toml" | head -n 1)"
+  PLUGIN_ID="$(plugin_toml_value id)"
 fi
 if [[ -z "$ENTRY" ]]; then
-  ENTRY="$(sed -n 's/^entry[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/plugin.toml" | head -n 1)"
+  ENTRY="$(plugin_toml_value entry)"
 fi
 if [[ -z "$PLUGIN_ID" || -z "$ENTRY" ]]; then
   echo "Could not resolve plugin id/entry from plugin.toml." >&2
@@ -35,17 +38,19 @@ if [[ ! -f "$ROOT/$ENTRY" ]]; then
   exit 1
 fi
 
-export NR_SDK_ROOT="$ROOT"
+export NR_SDK_ROOT="$KIT_ROOT"
 export NR_PLUGIN_ROOT="$ROOT"
 export NR_PLUGINS_ROOT="$ROOT"
 export NR_PLUGIN_PYTHON="$VENV_PYTHON"
-export PYTHONPATH="$ROOT"
+export PYTHONPATH="$ROOT:$KIT_ROOT"
 export PYTHONUNBUFFERED=1
+# Bytecode caches go to the plugin folder: nothing is written in dev-kit/.
+export PYTHONPYCACHEPREFIX="$ROOT/.pycache"
 
 PYSIDE="$("$VENV_PYTHON" -c "import PySide6, os; print(os.path.dirname(PySide6.__file__))" 2>/dev/null || true)"
 if [[ -n "$PYSIDE" ]]; then
   export NR_HOST_PYSIDE_PATH="$PYSIDE"
-  export PYTHONPATH="$ROOT:$PYSIDE"
+  export PYTHONPATH="$ROOT:$KIT_ROOT:$PYSIDE"
 fi
 
 "$VENV_PYTHON" - <<'PY' "$ROOT" "$VENV_PYTHON" "$ENTRY" "$PLUGIN_ID"

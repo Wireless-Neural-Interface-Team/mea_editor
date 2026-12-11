@@ -121,6 +121,14 @@ class WheelZoomTests(unittest.TestCase):
         zoomed_out = abs(self.view.transform().m11())
         self.assertLess(zoomed_out, start)
 
+    def test_fit_frames_the_requested_rect_not_the_scene_center(self) -> None:
+        self.scene.setSceneRect(QRectF(-2000.0, -2000.0, 4000.0, 4000.0))
+        target = QRectF(800.0, 600.0, 100.0, 80.0)
+        self.view.fit_scene_rect(target)
+        visible = self.view.visible_scene_rect()
+        self.assertTrue(visible.contains(target))
+        self.assertFalse(visible.contains(QPointF(0.0, 0.0)))
+
     def test_electrode_view_can_zoom_out_past_the_legacy_floor(self) -> None:
         self._set_scale(0.05)
         for _ in range(24):

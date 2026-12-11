@@ -1,0 +1,16 @@
+[plugin]
+# This folder sits next to dev-kit/ and its name matches id.
+# It is also the mea_editor package. Never edit dev-kit/.
+id = "mea_editor"
+version = "0.3.6"
+name = "Mea Mapping Editor"
+description = "Open a MEA mapping locally for viewing or edition. Saves stay on this computer and are not written back to the database. Upload the new version yourself."
+api_version = 1
+entry = "main.py"
+placement = "entity_tab"
+selection_mode = "optional"
+# Subtype gating is applied in build_ui (hidden unless the row is an MEA subtype).
+selection_ui = "rebuild"
+
+# Table names as shown in the UI (singular or plural, case-insensitive).
+entity_keys = ["mapping", "mappings", "component", "components"]

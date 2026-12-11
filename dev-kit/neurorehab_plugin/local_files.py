@@ -22,10 +22,13 @@ def pump_gui_events() -> None:
     there is no running :class:`QApplication`. Used after network/IO calls
     so worker Qt windows stay responsive during synchronous operations.
     """
+    # No QApplication can exist before QtWidgets was imported; skipping the
+    # import keeps this cheap when called in tight loops without PySide6.
+    widgets = sys.modules.get("PySide6.QtWidgets")
+    if widgets is None:
+        return
     try:
-        from PySide6.QtWidgets import QApplication
-
-        app = QApplication.instance()
+        app = widgets.QApplication.instance()
         if app is not None:
             app.processEvents()
     except Exception:

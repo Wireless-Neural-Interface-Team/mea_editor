@@ -13,7 +13,7 @@ from typing import NamedTuple
 
 try:
     from PySide6.QtCore import QPointF, QRect, QRectF, Qt
-    from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
+    from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen, QTransform
     from PySide6.QtWidgets import (
         QFrame,
         QGraphicsScene,
@@ -258,8 +258,11 @@ class ElectrodeArrayView(QGraphicsView):
         self.setOptimizationFlag(QGraphicsView.DontSavePainterState, True)
         self.setOptimizationFlag(QGraphicsView.DontAdjustForAntialiasing, True)
         self.setFrameShape(QFrame.NoFrame)
-        # Keep content centered when the transformed scene is smaller than the view.
-        self.setAlignment(Qt.AlignCenter)
+        # AlignCenter recenters on sceneRect after every fit and hides a
+        # scrollbar nudge. The fit matrix places content itself.
+        self.setAlignment(Qt.AlignLeft | Qt.AlignTop)
+        self.setTransformationAnchor(QGraphicsView.NoAnchor)
+        self.setResizeAnchor(QGraphicsView.NoAnchor)
         # Rubber-band drag enables box selection on empty area.
         self.setDragMode(QGraphicsView.RubberBandDrag)
         # Partial updates: overlay labels are not scene items, so a full
@@ -281,6 +284,8 @@ class ElectrodeArrayView(QGraphicsView):
         self._on_rubber_band_started = lambda: None
         self._on_rubber_band_finished = lambda: None
         self._on_activated = lambda: None
+        self._on_viewport_resized = lambda: None
+        self._stick_to_content_fit = True
         self._is_middle_panning = False
         self._last_pan_pos = None
         self._map_label_font = QFont()
@@ -311,6 +316,18 @@ class ElectrodeArrayView(QGraphicsView):
         """
         self._on_view_transform_changed = on_changed
 
+    def set_viewport_resized_callback(self, on_resized) -> None:
+        """Register callback when this viewport changes size."""
+        self._on_viewport_resized = on_resized or (lambda: None)
+
+    def set_stick_to_content_fit(self, enabled: bool) -> None:
+        """Keep refitting on resize until the user pans or zooms this view."""
+        self._stick_to_content_fit = bool(enabled)
+
+    def sticks_to_content_fit(self) -> bool:
+        """True while a resize should frame the same content again."""
+        return self._stick_to_content_fit
+
     def set_rubber_band_callbacks(self, on_started, on_finished) -> None:
         """Register callbacks around a left-button rubber-band / click select."""
         self._on_rubber_band_started = on_started
@@ -339,14 +356,18 @@ class ElectrodeArrayView(QGraphicsView):
         """Axis-aligned scene rect currently shown in this viewport."""
         return self.mapToScene(self.viewport().rect()).boundingRect()
 
+    def ensureVisible(self, *args, **kwargs):  # type: ignore[override]
+        """Scroll to a scene area and stop treating this camera as fitted."""
+        self._stick_to_content_fit = False
+        super().ensureVisible(*args, **kwargs)
+
     def fit_scene_rect(self, rect: QRectF) -> None:
         """
         Frame `rect` in the plot area (viewport minus axis bands), Y-up.
 
-        `QGraphicsView.fitInView` uses the full viewport, then a scrollbar
-        nudge for the axis bands. That nudge is clamped when the framed
-        rect is almost as large as the scene (typical for pads), so the
-        view ends up off-center. This fits and centers in the usable area.
+        The scale and the centering translation live in the view matrix.
+        Scrollbars stay at zero so AlignCenter / a clamped scrollbar cannot
+        leave the camera on the middle of the shared scene.
         """
         if rect.width() <= 0 or rect.height() <= 0:
             return
@@ -376,17 +397,36 @@ class ElectrodeArrayView(QGraphicsView):
             label_pad = FIT_LABEL_MARGIN_PX / max(scale, 1e-9)
             framed = rect.adjusted(-label_pad, -label_pad, label_pad, label_pad)
             scale = scale_to_fit(framed)
+            center = framed.center()
+            target_x = axis_w + usable_w / 2.0
+            target_y = axis_h + usable_h / 2.0
+            # screen = (scale * x + tx, -scale * y + ty)
+            self.setTransform(
+                QTransform(
+                    scale,
+                    0.0,
+                    0.0,
+                    -scale,
+                    target_x - scale * center.x(),
+                    target_y + scale * center.y(),
+                )
+            )
+            self.horizontalScrollBar().setValue(0)
+            self.verticalScrollBar().setValue(0)
+            landed = self.mapFromScene(center)
+            if abs(landed.x() - target_x) > 1.5 or abs(landed.y() - target_y) > 1.5:
+                self.horizontalScrollBar().setValue(
+                    int(round(self.horizontalScrollBar().value() + landed.x() - target_x))
+                )
+                self.verticalScrollBar().setValue(
+                    int(round(self.verticalScrollBar().value() + landed.y() - target_y))
+                )
 
-            self.resetTransform()
-            self.scale(scale, -scale)
-            target = QPointF(axis_w + usable_w / 2.0, axis_h + usable_h / 2.0)
-            current = self.mapFromScene(framed.center())
-            self.horizontalScrollBar().setValue(
-                int(round(self.horizontalScrollBar().value() + current.x() - target.x()))
-            )
-            self.verticalScrollBar().setValue(
-                int(round(self.verticalScrollBar().value() + current.y() - target.y()))
-            )
+    def resizeEvent(self, event) -> None:  # type: ignore[override]
+        """Refit while this camera is still locked to its content."""
+        super().resizeEvent(event)
+        if self._stick_to_content_fit:
+            self._on_viewport_resized()
 
     def mousePressEvent(self, event) -> None:  # type: ignore[override]
         """
@@ -395,6 +435,7 @@ class ElectrodeArrayView(QGraphicsView):
         self._on_activated()
         # Middle button drag pans the view.
         if event.button() == Qt.MiddleButton:
+            self._stick_to_content_fit = False
             self._is_middle_panning = True
             self._last_pan_pos = event.pos()
             self.setCursor(Qt.ClosedHandCursor)
@@ -486,6 +527,7 @@ class ElectrodeArrayView(QGraphicsView):
         if factor is None:
             event.accept()
             return
+        self._stick_to_content_fit = False
         if factor < 1.0:
             # Zoom-out shows more scene; grow sceneRect first so scrollbars
             # are not clamped and the cursor-centered adjust can run.

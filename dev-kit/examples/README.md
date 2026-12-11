@@ -1,15 +1,17 @@
 # Examples
 
-Each folder is a **complete mini-plugin**. To try one:
+Each folder is a **complete mini-plugin**. Never edit or run an example in
+place — `dev-kit/` is read only. To try one:
 
-1. Copy `plugin.toml` and `main.py` (and extra files) to **this project root**
-   (the folder named after your plugin), or
-2. Copy the whole example folder elsewhere, rename it to the plugin id, and run
-   `setup-dev.ps1` there.
+1. Copy `plugin.toml` and `main.py` (and extra files) into **your plugin
+   folder** (next to `dev-kit/`, named after your plugin id), or
+2. Copy the whole example folder **next to `dev-kit/`**, rename it to a plugin
+   id, set the same `id` in its `plugin.toml`, and run `..\dev-kit\setup-dev.ps1`
+   from it.
 
-Then `.\prepare-publish.ps1` and **Import plugin to database…** with `publish/`.
-Each example includes `version = "1.0.0"` in `plugin.toml` (bump it when publishing
-a new catalog release). Do not put a nested `dev-kit/` folder inside the project.
+Then `..\dev-kit\prepare-publish.ps1` from the plugin folder and **Import plugin
+to database…** with its `publish/`. Each example includes `version = "1.0.0"` in
+`plugin.toml` (bump it when publishing a new catalog release).
 
 | Folder | Pattern | Key manifest fields |
 |--------|---------|---------------------|
@@ -22,9 +24,11 @@ a new catalog release). Do not put a nested `dev-kit/` folder inside the project
 | [outgoing_references](outgoing_references/) | Read referenced MEA from Experience | `list_outgoing_reference_records`, `run_task` |
 | [useless_website](useless_website/) | Embedded browser on The Useless Web | `launch_script`, `QWebEngineView`, `selection_mode = optional` |
 | [form_file_assist](form_file_assist/) | Fill Add/Edit draft fields after Browse on a File | `on_file_chosen`, `suggested_values` |
+| [form_change_watch](form_change_watch/) | Receive the Add/Edit draft after every user edit | `on_form_changed`, `suggested_values` |
 
-The **project root** (`main.py` + `plugin.toml`, same folder as the plugin id)
-is the default read-only manual button plugin — the simplest starting point.
+The **starter** (`../templates/starter/`, copied into your plugin folder by
+**Download dev-kit…** or `new-plugin`) is the default read-only manual button
+plugin — the simplest starting point.
 
 **Language:** keep example code and any UI you copy in **English** (see
 [GUIDE.md — Language](../GUIDE.md#language-english-only)).

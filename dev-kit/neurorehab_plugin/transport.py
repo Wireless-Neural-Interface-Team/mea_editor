@@ -17,6 +17,7 @@ import os
 import posixpath
 import ssl
 import threading
+import time
 import urllib.parse
 from typing import Any, Callable
 
@@ -25,6 +26,18 @@ from neurorehab_plugin.local_files import pump_gui_events
 
 _TRANSFER_CHUNK_SIZE = 4 * 1024 * 1024
 _PARTIAL_SUFFIX = ".nr-partial"
+_PUMP_INTERVAL_S = 0.02
+_last_pump = 0.0
+
+
+def _pump_gui_events_throttled() -> None:
+    """Keep worker windows responsive without a Qt pass after every reply."""
+    global _last_pump
+    now = time.monotonic()
+    if now - _last_pump < _PUMP_INTERVAL_S:
+        return
+    _last_pump = now
+    pump_gui_events()
 
 _TRANSIENT_HTTP_ERRORS = (
     ConnectionError,
@@ -157,7 +170,7 @@ class PluginTransport:
                     conn.request(method, url_path, body=payload, headers=headers)
                     response = conn.getresponse()
                     data = response.read()
-                    pump_gui_events()
+                    _pump_gui_events_throttled()
                     if response.status >= 400:
                         detail = data.decode("utf-8", errors="replace")
                         try:

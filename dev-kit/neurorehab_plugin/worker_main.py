@@ -19,6 +19,7 @@ context the host sent for that call.
 from __future__ import annotations
 
 import importlib.util
+import inspect
 import json
 import os
 import queue
@@ -80,8 +81,35 @@ def _ensure_import_paths() -> None:
             sys.path.insert(0, extra)
 
 
+
+def _call_handler(handler: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Call ``handler``, dropping kwargs its signature does not accept."""
+    try:
+        signature = inspect.signature(handler)
+    except (TypeError, ValueError):
+        return handler(*args, **kwargs)
+    if any(
+        param.kind == inspect.Parameter.VAR_KEYWORD
+        for param in signature.parameters.values()
+    ):
+        return handler(*args, **kwargs)
+    allowed = {
+        name
+        for name, param in signature.parameters.items()
+        if param.kind
+        in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        )
+    }
+    return handler(
+        *args, **{key: value for key, value in kwargs.items() if key in allowed}
+    )
+
+
 def _normalize_on_file_chosen_result(raw: Any) -> dict[str, Any]:
-    """Normalize ``on_file_chosen`` return value to ``{suggested_values: {...}}``.
+    """Normalize a form-assist hook return value (``on_file_chosen`` /
+    ``on_form_changed``) to ``{suggested_values: {...}}``.
 
     Accepts ``None``, a bare ``dict`` of field values, or a dict that already
     contains ``suggested_values``. Non-dict values become an empty mapping.
@@ -552,6 +580,29 @@ class WorkerUiBridge:
         pump_gui_events()
 
 
+class _LivePluginContext:
+    """Context view whose attributes follow the active request.
+
+    ``build_ui`` receives this object. A button callback that reads
+    ``context.selected_records`` when it runs sees the selection the host
+    sent for that click, not the rows from when the button was built.
+    """
+
+    __slots__ = ("_runtime",)
+
+    def __init__(self, runtime: "PluginWorkerRuntime") -> None:
+        self._runtime = runtime
+
+    def _current(self) -> PluginContext:
+        api = self._runtime._session_api
+        if api is None:
+            raise RuntimeError("Plugin API session is not active.")
+        return api.context
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._current(), name)
+
+
 class _SessionPluginApi:
     """Stable API handle for plugin code; delegates to the active worker session.
 
@@ -600,13 +651,11 @@ class PluginWorkerRuntime:
     """Owns the loaded plugin module and dispatches host request messages to it.
 
     Each request that needs to call into the database
-    (``callback``/``build_ui``/``run``) carries its own
-    ``base_url``/``token``/``context``; :meth:`_set_session_api` builds a
-    fresh, correctly-scoped :class:`~neurorehab_plugin.api.PluginApi` for
-    that single request and tears it down afterwards
-    (:meth:`_clear_session_api`), so the read-only and
-    ``allowed_record_ids`` constraints always reflect the context of the
-    specific call being handled.
+    (``callback``/``build_ui``/``run``) carries a context snapshot. The
+    HTTP connection and access token stay up for the life of the worker:
+    :meth:`_set_session_api` reuses them and only replaces the context.
+    A new connection is opened when the token itself changes (login,
+    permission refresh). Read-only enforcement stays on every call.
     """
 
     def __init__(self) -> None:
@@ -622,6 +671,7 @@ class PluginWorkerRuntime:
             plugin_id: Identifier of the plugin, used to name the loaded module.
             entry_path: Path to the plugin's entry-point Python file.
         """
+        self._drop_connection()
         self._module = self._load_module(entry_path.resolve(), plugin_id)
         self._ui.close_tracked_windows()
         self._ui = WorkerUiBridge()
@@ -671,18 +721,23 @@ class PluginWorkerRuntime:
         token: str,
         context_payload: dict[str, Any],
     ) -> PluginApi:
-        """Close any previous session API and start a new one for the current request.
+        """Reuse the plugin connection, or open one if the token changed.
 
         Args:
             base_url: Base URL of the NeuroRehab server.
-            token: Bearer token for the current host session.
+            token: Bearer token issued once for this plugin session.
             context_payload: Serialized :class:`PluginContext` for this request.
 
         Returns:
-            The newly created, active :class:`PluginApi`.
+            The active :class:`PluginApi`, sharing the previous HTTP
+            connection when ``base_url`` and ``token`` are unchanged.
         """
-        if self._session_api is not None:
-            self._session_api.close()
+        if self._session_api is not None and self._same_connection(base_url, token):
+            replacer = getattr(self._session_api, "replace_context", None)
+            if callable(replacer):
+                replacer(deserialize_context(context_payload))
+            return self._session_api
+        self._drop_connection()
         api = self._api(base_url, token, context_payload)
         api.set_transfer_progress_callback(self._emit_transfer_progress)
         self._session_api = api
@@ -704,11 +759,25 @@ class PluginWorkerRuntime:
             },
         )
 
-    def _clear_session_api(self) -> None:
-        """Close and clear the currently active session API, if any."""
+    def _same_connection(self, base_url: str, token: str) -> bool:
+        """True only for a real boolean match, not a stand-in test double."""
+        checker = getattr(self._session_api, "same_connection", None)
+        if checker is None:
+            return False
+        try:
+            return checker(base_url, token) is True
+        except Exception:
+            return False
+
+    def _drop_connection(self) -> None:
+        """Close the plugin HTTP connection (reload or a rotated token)."""
         if self._session_api is not None:
             self._session_api.close()
             self._session_api = None
+
+    def _clear_session_api(self) -> None:
+        """Keep the connection. The next call reuses the same token."""
+        return
 
     def handle(self, message: dict[str, Any]) -> dict[str, Any]:
         """Dispatch a single host request message and return the reply payload.
@@ -717,9 +786,9 @@ class PluginWorkerRuntime:
         ``"configure"`` (load the plugin module), ``"callback"`` (invoke a
         previously registered UI callback), ``"build_ui"`` (call the
         plugin's ``build_ui()``), ``"run"`` (call the plugin's ``run()``),
-        and ``"on_file_chosen"`` (optional form-assist hook that returns
-        ``suggested_values`` for an open Add/Edit dialog; host UI emit is
-        disabled). Each of the latter (except ``configure``) establishes a
+        ``"on_file_chosen"`` and ``"on_form_changed"`` (optional form-assist
+        hooks that return ``suggested_values`` for an open Add/Edit dialog;
+        host UI emit is disabled). Each of the latter (except ``configure``) establishes a
         request-scoped :class:`PluginApi` session via
         :meth:`_set_session_api` before invoking plugin code, and always
         tears it down afterwards via :meth:`_clear_session_api`.
@@ -784,13 +853,13 @@ class PluginWorkerRuntime:
                     if builder is None:
                         raise RuntimeError("Plugin has no build_ui().")
                     self._ui.set_host_emit_enabled(True)
-                    builder(api_proxy, api_proxy.context, self._ui)
+                    builder(api_proxy, _LivePluginContext(self), self._ui)
                 elif op == "run":
                     runner = getattr(self._module, "run", None)
                     if runner is None:
                         raise RuntimeError("Plugin has no run().")
                     self._ui.set_host_emit_enabled(True)
-                    runner(api_proxy, api_proxy.context, self._ui)
+                    runner(api_proxy, _LivePluginContext(self), self._ui)
                 elif op == "on_file_chosen":
                     # Draft-form assist only: never mutate host chrome, never
                     # write to the database. The host applies suggested_values
@@ -815,6 +884,33 @@ class PluginWorkerRuntime:
                             form_mode=str(message.get("form_mode") or "add"),
                         )
                         result = _normalize_on_file_chosen_result(raw)
+                elif op == "on_form_changed":
+                    # Same contract as on_file_chosen: read-only, no host
+                    # chrome. Called after the user edits the open form.
+                    handler = getattr(self._module, "on_form_changed", None)
+                    if handler is None:
+                        result = {"suggested_values": {}}
+                    else:
+                        self._ui.set_host_emit_enabled(False)
+                        raw_variant = message.get("variant_id")
+                        variant_id = (
+                            int(raw_variant) if raw_variant is not None else None
+                        )
+                        raw = _call_handler(
+                            handler,
+                            api_proxy,
+                            api_proxy.context,
+                            self._ui,
+                            changed_fields=[
+                                str(key)
+                                for key in (message.get("changed_fields") or [])
+                            ],
+                            draft=dict(message.get("draft") or {}),
+                            draft_displays=dict(message.get("draft_displays") or {}),
+                            variant_id=variant_id,
+                            form_mode=str(message.get("form_mode") or "add"),
+                        )
+                        result = _normalize_on_file_chosen_result(raw)
                 else:
                     raise RuntimeError(f"Unknown worker operation: {op}")
             finally:
@@ -829,6 +925,20 @@ class PluginWorkerRuntime:
                 "error": str(exc),
                 "traceback": traceback.format_exc(),
             }
+
+
+def _has_visible_window() -> bool:
+    """Whether this worker currently shows any top-level Qt widget."""
+    widgets = sys.modules.get("PySide6.QtWidgets")
+    if widgets is None:
+        return False
+    QApplication = widgets.QApplication
+    if QApplication.instance() is None:
+        return False
+    try:
+        return any(widget.isVisible() for widget in QApplication.topLevelWidgets())
+    except Exception:
+        return True
 
 
 def main() -> int:
@@ -871,8 +981,11 @@ def main() -> int:
     _send({"event": "ready"})
     while True:
         pump_gui_events()
+        # Requests wake the queue at once; the timeout only paces Qt events,
+        # which matter mostly while a plugin window is on screen.
+        timeout = 0.03 if _has_visible_window() else 0.5
         try:
-            message = messages.get(timeout=0.03)
+            message = messages.get(timeout=timeout)
         except queue.Empty:
             continue
         if message is None:

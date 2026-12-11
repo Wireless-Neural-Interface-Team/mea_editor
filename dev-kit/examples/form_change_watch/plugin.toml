@@ -1,0 +1,10 @@
+[plugin]
+id = "example_form_change_watch"
+version = "1.0.0"
+name = "Form change watch"
+description = "Receives the Add/Edit draft after every user edit."
+api_version = 1
+entry = "main.py"
+placement = "entity_tab"
+selection_mode = "optional"
+# Targets every table by default. Narrow with entity_keys / [[plugin.when]] as needed.

@@ -1,0 +1,28 @@
+[plugin]
+# This plugin folder sits next to dev-kit/ (never inside it) and its name
+# must match id. Never edit dev-kit/: the plugin lives only in this folder.
+id = "my_plugin"
+version = "1.0.0"
+name = "My plugin"
+# Required — shown in the Plugins tab (Description column). Write in English.
+description = "Short summary of what this plugin does for database users."
+api_version = 1
+entry = "main.py"
+placement = "entity_tab"     # entity_tab | record_panel | home | all
+selection_mode = "optional"
+
+# selection_ui = "none"      # launcher / UI never rebuilt on row change
+# selection_ui = "enable"    # build_ui buttons: host setEnabled only after first paint
+# selection_ui = "rebuild"   # default for build_ui / on_select (worker each selection)
+
+# run_trigger = "manual"     # default: launcher button
+# run_trigger = "on_select"  # auto refresh on selection (see examples/on_select_panel)
+
+# entity_keys = ["mea", "experience"]
+
+# [[plugin.when]]
+# variant_keys = ["mea64"]
+#
+# [[plugin.when.fields]]
+# key = "status"
+# equals = "active"

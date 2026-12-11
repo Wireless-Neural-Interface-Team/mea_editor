@@ -14,7 +14,7 @@ Architecture overview
 - `electrode_array_editor_io`: native mea_editor JSON + SpikeInterface / XLSX export
 
 Electrodes and pads share the same scene, shown in two side-by-side
-mapping views: the left view fits the electrodes, the right view fits the pads.
+mapping views: the left view fits the electrodes only, the right view fits the pads.
 Each contact stores map-label text drawn by the mapping view overlay.
 Each contact uses a SpikeInterface shape (circle, square, or rect).
 Pads are interfaces toward other electronic systems and each pad is
@@ -225,6 +225,8 @@ class ElectrodeArrayEditorQt(QMainWindow):
         self._electrode_table_window: ElectrodeTableWindow | None = None
         self._visuals_refresh_pending = False
         self._panel_refresh_pending = False
+        self._electrode_refit_guard = False
+        self._electrode_refit_pending = False
         self._axes_cache: dict[int, tuple[list[float], list[float]]] = {}
         self._pad_link_cache: list[tuple[float, float, float, float]] | None = None
         self._pad_combo_sig: tuple | None = None
@@ -247,6 +249,7 @@ class ElectrodeArrayEditorQt(QMainWindow):
         self.scene.pad_map_view = self.pads_map_view
         self.electrode_view.set_activated_callback(lambda: self._set_active_map_view(self.electrode_view))
         self.pads_map_view.set_activated_callback(lambda: self._set_active_map_view(self.pads_map_view))
+        self.electrode_view.set_viewport_resized_callback(self._schedule_electrode_refit)
 
         self._build_ui()
         if self._view_only:
@@ -332,7 +335,7 @@ class ElectrodeArrayEditorQt(QMainWindow):
         Build interface: mapping views on the left, inspector on the right.
 
         The scene shows electrodes and pads together. Two cameras share it,
-        side by side: Electrodes (left, fitted to the array) and Pads (right).
+        side by side: Electrodes (left, fitted to the electrodes) and Pads (right).
         The inspector is grouped by task: array settings, selection, then
         Electrodes / Pads / Orientation marker tabs.
         """
@@ -3043,7 +3046,12 @@ class ElectrodeArrayEditorQt(QMainWindow):
         self.pads_map_view.viewport().update()
 
     def _fit_target_rect(self, index: int) -> QRectF:
-        """Bounds used to frame a mapping view (electrodes left, pads right)."""
+        """Bounds used to frame a mapping view (electrodes left, pads right).
+
+        The left camera frames electrodes only. Pads and orientation markers
+        stay out of that rect so a fiducial or a pad ring cannot zoom the
+        electrode view back out.
+        """
         if index == TAB_PADS:
             if self.pads:
                 base = self._pad_bounds_rect()
@@ -3051,13 +3059,14 @@ class ElectrodeArrayEditorQt(QMainWindow):
                 base = self._electrode_bounds_rect()
             else:
                 base = self._array_bounds_rect()
-        elif self.electrodes:
-            base = self._electrode_bounds_rect()
-        else:
-            base = self._array_bounds_rect()
+            if self.orientation_markers:
+                base = base.united(self._marker_bounds_rect())
+            return base
+        if self.electrodes:
+            return self._electrode_bounds_rect()
         if self.orientation_markers:
-            base = base.united(self._marker_bounds_rect())
-        return base
+            return self._marker_bounds_rect()
+        return self._array_bounds_rect()
 
     def _map_views(self) -> tuple[ElectrodeArrayView, ElectrodeArrayView]:
         """Left (electrodes) and right (pads) mapping cameras."""
@@ -3126,16 +3135,48 @@ class ElectrodeArrayEditorQt(QMainWindow):
         self._ensure_scene_rect(extra=fit_rect.adjusted(-grow, -grow, grow, grow))
         view.fit_scene_rect(fit_rect)
 
+    def _schedule_electrode_refit(self) -> None:
+        """Frame the left view on the electrodes once its viewport has a size."""
+        if self._electrode_refit_pending or self._electrode_refit_guard:
+            return
+        if not self.electrode_view.sticks_to_content_fit():
+            return
+        self._electrode_refit_pending = True
+        QTimer.singleShot(0, self._refit_electrode_view)
+
+    def _refit_electrode_view(self) -> None:
+        """Fit the left camera to the electrodes, without moving the pad camera."""
+        self._electrode_refit_pending = False
+        if self._electrode_refit_guard or self._is_mutating_scene or self._is_restoring_state:
+            return
+        if not self.electrode_view.sticks_to_content_fit():
+            return
+        vp = self.electrode_view.viewport().rect()
+        if vp.width() <= 1 or vp.height() <= 1:
+            return
+        if not self.electrodes and not self.orientation_markers:
+            return
+        self._electrode_refit_guard = True
+        try:
+            self._fit_graphics_view(self.electrode_view, self._fit_target_rect(TAB_ELECTRODES))
+            self._refresh_label_layouts(self.electrode_view)
+        finally:
+            self._electrode_refit_guard = False
+
     def _fit_view(self) -> None:
         """Fit both mapping views: electrodes on the left, pads on the right."""
+        self.electrode_view.set_stick_to_content_fit(True)
         self._fit_all_views()
 
     def _fit_all_views(self) -> None:
         """Fit each mapping viewport to its target now that both are visible."""
         if not self.electrodes and not self.pads and not self.orientation_markers:
             return
-        self._fit_graphics_view(self.electrode_view, self._fit_target_rect(TAB_ELECTRODES))
+        # Pads first: growing the shared scene rect must not be the last
+        # thing that moves the electrode camera.
         self._fit_graphics_view(self.pads_map_view, self._fit_target_rect(TAB_PADS))
+        self.electrode_view.set_stick_to_content_fit(True)
+        self._fit_graphics_view(self.electrode_view, self._fit_target_rect(TAB_ELECTRODES))
         self._refresh_label_layouts()
 
     def _parse_contact_plane_axis_text(self, text: str) -> tuple[float, float, float, float] | None:

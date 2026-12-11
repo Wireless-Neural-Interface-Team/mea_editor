@@ -19,14 +19,20 @@ UI rebuild hint (`ui_depends_on_selection`):
 Selection UI policy (`selection_ui`), finer than the bool above:
 - omitted: derived from ``ui_depends_on_selection`` / auto rules
 - ``none``: selection never rebuilds UI (host may still enable launchers)
-- ``enable``: host enables/disables existing ``build_ui`` buttons; worker
-  ``build_ui`` only on first paint (no IPC on later row changes)
-- ``rebuild``: full worker ``build_ui`` / ``on_select`` on selection change
+- ``enable``: host keeps existing buttons; a background ``build_ui`` rebinds
+  their action when the watched rows change (no widget rebuild when the
+  row layout is unchanged)
+- ``rebuild``: background ``build_ui`` / ``on_select`` when watched rows change
+
+Row watch (`row_scope`):
+- ``selection`` (default): the plugin inspects the selected rows
+- ``table``: the plugin inspects the rows loaded for the current table
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -38,6 +44,7 @@ from neurorehab_plugin.scope import (
     match_scope_to_dict,
     parse_match_scope,
     record_matches_scope,
+    scope_has_field_conditions,
 )
 
 DEFAULT_PLUGIN_VERSION = "1.0.0"
@@ -61,6 +68,8 @@ SELECTION_OPTIONAL = "optional"
 SELECTION_UI_NONE = "none"
 SELECTION_UI_ENABLE = "enable"
 SELECTION_UI_REBUILD = "rebuild"
+ROW_SCOPE_SELECTION = "selection"
+ROW_SCOPE_TABLE = "table"
 PLUGIN_PLACEMENTS: frozenset[str] = frozenset(
     {PLACEMENT_ENTITY_TAB, PLACEMENT_RECORD_PANEL, PLACEMENT_HOME, PLACEMENT_ALL}
 )
@@ -78,6 +87,9 @@ PLUGIN_SELECTION_MODES: frozenset[str] = frozenset(
 )
 PLUGIN_SELECTION_UI_MODES: frozenset[str] = frozenset(
     {SELECTION_UI_NONE, SELECTION_UI_ENABLE, SELECTION_UI_REBUILD}
+)
+PLUGIN_ROW_SCOPES: frozenset[str] = frozenset(
+    {ROW_SCOPE_SELECTION, ROW_SCOPE_TABLE}
 )
 
 
@@ -157,7 +169,8 @@ class PluginManifest:
         entry: Relative path (within ``path``) to the plugin's entry-point
             Python file.
         path: Absolute, resolved path to the plugin's installation directory.
-        entity_keys: Entity (table) keys this plugin targets; empty means
+        entity_keys: Table names (as shown in the UI, singular or plural;
+            never internal keys) this plugin targets; empty means
             "applies to all tables" on entity tabs. The Inventory catalog is
             not a table tab and never hosts plugins. On ``placement = "home"``
             (or Home via ``all``), a non-empty list grants read access to
@@ -175,6 +188,8 @@ class PluginManifest:
             ``enable`` vs ``rebuild``.
         selection_ui: Optional ``none`` / ``enable`` / ``rebuild`` policy for
             how selection changes affect UI (see :meth:`selection_ui_mode`).
+        row_scope: ``selection`` (selected rows) or ``table`` (loaded rows of
+            the current table). The plugin checks that set in the background.
     """
 
     id: str
@@ -191,6 +206,7 @@ class PluginManifest:
     run_trigger: str = RUN_TRIGGER_MANUAL
     ui_depends_on_selection: bool | None = None
     selection_ui: str | None = None
+    row_scope: str = ROW_SCOPE_SELECTION
 
     @property
     def instance_key(self) -> str:
@@ -236,36 +252,40 @@ class PluginManifest:
             self.selection_ui_mode(has_build_ui=has_build_ui) == SELECTION_UI_REBUILD
         )
 
-    def applies_to_entity(self, *, entity_key: str, entity_label: str) -> bool:
+    def applies_to_entity(self, *, entity_label: str) -> bool:
         """Return True if this plugin targets the given entity (table).
 
+        Tables are matched by the name users see, never by their internal
+        key (see :func:`manifest_applies_to_entity`).
+
         Args:
-            entity_key: Machine key of the entity to test.
-            entity_label: Human-readable label of the entity to test.
+            entity_label: Table name shown in the UI.
 
         Returns:
             True if ``entity_keys`` is empty (applies to all tables) or
-            matches ``entity_key``/``entity_label`` case-insensitively.
+            contains ``entity_label`` (case-insensitive).
         """
-        return manifest_applies_to_entity(
-            self.entity_keys,
-            entity_key=entity_key,
-            entity_label=entity_label,
-        )
+        return manifest_applies_to_entity(self.entity_keys, entity_label=entity_label)
+
+    @property
+    def needs_field_labels(self) -> bool:
+        """True when ``match_scope`` tests attribute values (by label)."""
+        return scope_has_field_conditions(self.match_scope)
 
     def applies_to_record(
         self,
         *,
         record_data: dict[str, Any],
-        variant_key: str = "",
         variant_label: str = "",
+        field_labels: Mapping[str, str] | None = None,
     ) -> bool:
         """Return True if this plugin's ``match_scope`` matches a given record.
 
         Args:
-            record_data: Field values of the record to test.
-            variant_key: Machine key of the record's variant/sub-type, if any.
-            variant_label: Human-readable label of the record's variant, if any.
+            record_data: Field values of the record, keyed by field key.
+            variant_label: The record's subtype label, if any.
+            field_labels: ``field_key -> label`` of the record's attributes;
+                needed when :attr:`needs_field_labels` is True.
 
         Returns:
             True if the record satisfies at least one rule in ``match_scope``
@@ -274,8 +294,8 @@ class PluginManifest:
         return record_matches_scope(
             self.match_scope,
             record_data=record_data,
-            variant_key=variant_key,
             variant_label=variant_label,
+            field_labels=field_labels,
         )
 
     def scope_summary(self) -> str:
@@ -313,14 +333,19 @@ def parse_entity_keys(plugin: dict[str, Any]) -> tuple[str, ...]:
 def manifest_applies_to_entity(
     entity_keys: tuple[str, ...],
     *,
-    entity_key: str,
     entity_label: str,
 ) -> bool:
-    """True if the plugin targets all tables or a matching table."""
+    """True if the plugin targets all tables or a table with this name.
+
+    ``entity_keys`` (manifest name kept for compatibility) holds table
+    names as users see them. Internal keys are never compared: they are
+    hidden from users, and a key could otherwise equal another table's
+    name after a rename.
+    """
     if not entity_keys:
         return True
-    targets = {item.casefold() for item in entity_keys}
-    return entity_key.casefold() in targets or entity_label.casefold() in targets
+    targets = {item.strip().casefold() for item in entity_keys}
+    return str(entity_label or "").strip().casefold() in targets
 
 
 def _load_toml(path: Path) -> dict[str, Any]:
@@ -463,6 +488,20 @@ def parse_selection_ui(value: Any) -> str | None:
     return mode
 
 
+def parse_row_scope(value: Any) -> str:
+    """Validate ``plugin.row_scope`` (``selection`` or ``table``).
+
+    Omitted values mean :data:`ROW_SCOPE_SELECTION` (selected rows only).
+    ``table`` asks the host to hand the plugin the rows loaded for the
+    current table so it can decide, in the background, whether they match.
+    """
+    scope = str(value or ROW_SCOPE_SELECTION).strip().casefold() or ROW_SCOPE_SELECTION
+    if scope not in PLUGIN_ROW_SCOPES:
+        allowed = ", ".join(sorted(PLUGIN_ROW_SCOPES))
+        raise ValueError(f"plugin.row_scope must be one of: {allowed}.")
+    return scope
+
+
 def load_manifest(plugin_dir: Path) -> PluginManifest:
     """Load, parse, and validate a plugin's ``plugin.toml`` manifest.
 
@@ -502,6 +541,7 @@ def load_manifest(plugin_dir: Path) -> PluginManifest:
             plugin.get("ui_depends_on_selection")
         ),
         selection_ui=parse_selection_ui(plugin.get("selection_ui")),
+        row_scope=parse_row_scope(plugin.get("row_scope")),
     )
 
 
@@ -514,6 +554,7 @@ __all__ = [
     "PLUGIN_PLACEMENTS",
     "PLUGIN_RUN_TRIGGERS",
     "PLUGIN_SELECTION_MODES",
+    "PLUGIN_ROW_SCOPES",
     "PLUGIN_SELECTION_UI_MODES",
     "RUN_TRIGGER_MANUAL",
     "RUN_TRIGGER_ON_CLICK",
@@ -523,6 +564,8 @@ __all__ = [
     "SELECTION_ONE_OR_MORE",
     "SELECTION_OPTIONAL",
     "SELECTION_SINGLE",
+    "ROW_SCOPE_SELECTION",
+    "ROW_SCOPE_TABLE",
     "SELECTION_UI_ENABLE",
     "SELECTION_UI_NONE",
     "SELECTION_UI_REBUILD",
@@ -534,6 +577,7 @@ __all__ = [
     "parse_placement",
     "parse_plugin_version",
     "parse_run_trigger",
+    "parse_row_scope",
     "parse_selection_mode",
     "parse_match_scope",
     "parse_ui_depends_on_selection",

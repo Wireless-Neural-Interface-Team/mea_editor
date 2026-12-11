@@ -106,6 +106,10 @@ def serialize_context(context: PluginContext) -> dict[str, Any]:
         "plugin_id": str(context.plugin_id or ""),
         "plugin_root": _path_to_json(context.plugin_root),
         "plugin_python": _path_to_json(context.plugin_python),
+        "row_scope": str(context.row_scope or "selection"),
+        "table_records": [
+            serialize_record(record) for record in context.table_records
+        ],
     }
 
 
@@ -144,6 +148,11 @@ def deserialize_context(payload: dict[str, Any]) -> PluginContext:
         plugin_id=str(payload.get("plugin_id") or ""),
         plugin_root=_path_from_json(payload.get("plugin_root")) or Path("."),
         plugin_python=_path_from_json(payload.get("plugin_python")),
+        row_scope=str(payload.get("row_scope") or "selection"),
+        table_records=[
+            deserialize_record(item)
+            for item in list(payload.get("table_records") or [])
+        ],
     )
 
 

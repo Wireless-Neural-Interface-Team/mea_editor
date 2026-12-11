@@ -15,16 +15,18 @@ security constraints on every remote call:
    team/account lookup or automatic-action op is rejected client-side with a
    :class:`~neurorehab_plugin.errors.PluginWriteForbiddenError` before any
    network request is made.
-2. **Record scoping**: every invocation automatically injects
-   ``allowed_record_ids`` into the request ``kwargs`` for compatibility;
-   the server ignores that client field and enforces the JWT scope instead.
+2. **Record scoping**: the server restricts every invocation to the
+   ``allowed_record_ids`` embedded in the plugin JWT (nothing is trusted
+   from the request body).
    Record identifiers on this API are **table-local** (``#N``); pass
    ``entity_id`` (defaults to the active table) so the server can resolve them.
 """
 
 from __future__ import annotations
 
+import copy
 import os
+import time
 from typing import Any, Callable, NamedTuple
 
 from neurorehab_plugin.context import PluginContext, PluginRecord
@@ -37,6 +39,7 @@ from neurorehab_plugin.local_files import (
 )
 
 _INVOKE_BATCH_LIMIT = 50
+_SCHEMA_CACHE_TTL_S = 30.0
 TransferProgress = Callable[[int, int | None, str], None]
 from neurorehab_plugin.script_launcher import launch_plugin_script
 from neurorehab_plugin.transport import PluginTransport
@@ -88,27 +91,22 @@ def _active_variants(schema: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _find_variant(variants: list[dict[str, Any]], token: str) -> dict[str, Any] | None:
-    """Match a subtype by its key, then by its display label."""
+    """Match a subtype by the name shown in the UI.
+
+    Internal keys are never compared: after a rename, an old key could
+    equal another subtype's name and select the wrong subtype.
+    """
     norm = _normalize_label(token)
     if not norm:
         return None
-    by_key = [
-        row
-        for row in variants
-        if _normalize_label(str(row.get("variant_key") or "")) == norm
-    ]
-    if len(by_key) == 1:
-        return by_key[0]
     by_label = [
         row
         for row in variants
         if _normalize_label(str(row.get("label") or "")) == norm
     ]
-    if len(by_label) == 1:
-        return by_label[0]
-    if len(by_key) + len(by_label) > 1:
+    if len(by_label) > 1:
         raise ValueError(f"Subtype {str(token).strip()!r} matches several subtypes.")
-    return None
+    return by_label[0] if by_label else None
 
 
 def _collect_attr_hits(schema: dict[str, Any]) -> list[_AttrHit]:
@@ -169,8 +167,6 @@ def _collect_attr_hits(schema: dict[str, Any]) -> list[_AttrHit]:
 def _attr_place(hit: _AttrHit) -> str:
     if hit.variant_label:
         return hit.variant_label
-    if hit.variant_key:
-        return hit.variant_key
     return "the table"
 
 
@@ -373,6 +369,7 @@ class PluginApi:
             plugin_id=context.plugin_id,
         )
         self._on_transfer_progress: TransferProgress | None = None
+        self._schema_cache: dict[int, tuple[float, dict[str, Any]]] = {}
 
     def set_transfer_progress_callback(
         self,
@@ -401,6 +398,23 @@ class PluginApi:
     def close(self) -> None:
         """Close the underlying HTTP connection (idempotent)."""
         self._transport.close()
+
+    def replace_context(self, context: PluginContext) -> None:
+        """Point later reads at a new row snapshot without reconnecting."""
+        self._context = context
+        self._schema_cache = {}
+
+    def same_connection(self, base_url: str, access_token: str) -> bool:
+        """True when ``base_url`` and ``access_token`` match this client.
+
+        The worker keeps one connection for the plugin's lifetime and only
+        opens another when the host actually rotates the token.
+        """
+        transport = self._transport
+        return (
+            transport.base_url == (base_url or "").strip().rstrip("/")
+            and transport.access_token == (access_token or "").strip()
+        )
 
     @property
     def context(self) -> PluginContext:
@@ -470,7 +484,10 @@ class PluginApi:
         if normalized in {
             "list_automation_rule_history",
             "list_automation_rule_item_history",
+            "list_entity_automation_rule_history",
+            "list_entity_automation_rule_item_history",
             "preview_automation_rule_change_kinds",
+            "preview_entity_automation_rule_change_kinds",
         }:
             raise PluginWriteForbiddenError(
                 f"Automatic actions are not available to plugins: {normalized}"
@@ -480,17 +497,13 @@ class PluginApi:
         """Call a single read-only server-side operation by name.
 
         The operation is validated with :meth:`_assert_readonly_op`, then
-        sent as a JSON body to ``/api/v1/plugin/invoke``. ``allowed_record_ids``
-        (from ``self._context.selected_record_ids``) is always merged into
-        ``kwargs`` so the server restricts the operation to records the
-        plugin is authorized to see, even if the caller passed its own
-        ``kwargs``.
+        sent as a JSON body to ``/api/v1/plugin/invoke``. The server
+        restricts the operation to the records allowed by the plugin JWT.
 
         Args:
             op: Server-side operation name (e.g. ``"get_entity_record"``).
             args: Positional arguments forwarded to the operation.
-            **kwargs: Keyword arguments forwarded to the operation (merged
-                with the enforced ``allowed_record_ids``).
+            **kwargs: Keyword arguments forwarded to the operation.
 
         Returns:
             The ``result`` field of the server response, or ``None``.
@@ -500,10 +513,7 @@ class PluginApi:
         body = {
             "op": normalized,
             "args": args or [],
-            "kwargs": {
-                **kwargs,
-                "allowed_record_ids": self._context.selected_record_ids,
-            },
+            "kwargs": dict(kwargs),
         }
         response = self._transport.request_json(
             "POST",
@@ -517,8 +527,7 @@ class PluginApi:
 
         Each item in ``calls`` is a dict with keys ``op`` (str), ``args``
         (list, optional) and ``kwargs`` (dict, optional). Every call is
-        validated with :meth:`_assert_readonly_op` and has
-        ``allowed_record_ids`` injected into its ``kwargs``, exactly like
+        validated with :meth:`_assert_readonly_op`, exactly like
         :meth:`_invoke`, before being sent to
         ``/api/v1/plugin/invoke/batch``.
 
@@ -536,10 +545,7 @@ class PluginApi:
                 {
                     "op": op,
                     "args": list(item.get("args") or []),
-                    "kwargs": {
-                        **dict(item.get("kwargs") or {}),
-                        "allowed_record_ids": self._context.selected_record_ids,
-                    },
+                    "kwargs": dict(item.get("kwargs") or {}),
                 }
             )
         response = self._transport.request_json(
@@ -1064,13 +1070,14 @@ class PluginApi:
 
         Matching ignores case and surrounding spaces. A label used by only
         one attribute resolves directly. The same label on two subtypes is
-        ambiguous: pass ``variant`` (the subtype name or its key), or rely
-        on the selection's subtype.
+        ambiguous: pass ``variant`` (the subtype name shown in the UI), or
+        rely on the selection's subtype.
 
         Args:
             label: Attribute label as shown in the UI.
             entity_id: Table to inspect; defaults to the active entity.
-            variant: Subtype name or key, used when the label is not unique.
+            variant: Subtype name as shown in the UI, used when the label is
+                not unique. Internal subtype keys are not accepted.
 
         Returns:
             The attribute's ``field_key``.
@@ -1082,11 +1089,7 @@ class PluginApi:
         explicit = str(variant).strip() if variant is not None else ""
         fallback = None
         if not explicit:
-            fallback = (
-                self._context.primary_variant_key
-                or self._context.primary_variant_label
-                or None
-            )
+            fallback = self._context.primary_variant_label or None
         return _resolve_field_key_for_label(
             schema,
             label,
@@ -1105,8 +1108,16 @@ class PluginApi:
             Schema bundle as a dict.
         """
         target = int(entity_id if entity_id is not None else self._context.entity_id)
-        result = self._invoke("load_entity_schema_bundle", [target])
-        return dict(result or {})
+        # Reused within one host request (and a short while after, for
+        # worker windows); cleared whenever the host sends a new context.
+        cache = self.__dict__.setdefault("_schema_cache", {})
+        now = time.monotonic()
+        cached = cache.get(target)
+        if cached is not None and now - cached[0] < _SCHEMA_CACHE_TTL_S:
+            return copy.deepcopy(cached[1])
+        result = dict(self._invoke("load_entity_schema_bundle", [target]) or {})
+        cache[target] = (now, result)
+        return copy.deepcopy(result)
 
     def list_incoming_reference_records(
         self,
@@ -1218,8 +1229,43 @@ class PluginApi:
         )
         return [self._normalize_record_row(row) for row in rows]
 
+    def entity_id_for_label(self, label: str) -> int | None:
+        """Resolve a table's numeric ID from the name shown in the UI.
+
+        Matching ignores case and surrounding spaces, and accepts the plural
+        or singular name. Internal keys are never compared.
+
+        Args:
+            label: Table name as users see it.
+
+        Returns:
+            The matching table ID, or ``None`` if no table has that name.
+
+        Raises:
+            ValueError: Several tables have that name.
+        """
+        target = _normalize_label(label)
+        if not target:
+            return None
+        found = {
+            int(row["id"])
+            for row in self.list_entity_defs()
+            if target
+            in {
+                _normalize_label(str(row.get("label_plural") or "")),
+                _normalize_label(str(row.get("label") or "")),
+            }
+        }
+        if len(found) > 1:
+            raise ValueError(f"Table name {str(label).strip()!r} matches several tables.")
+        return next(iter(found), None)
+
     def entity_id_for_key(self, entity_key: str) -> int | None:
-        """Resolve an entity's numeric ID from its string key.
+        """Resolve an entity's numeric ID from its internal key.
+
+        .. deprecated::
+            Keys are hidden from users and new tables get opaque keys
+            (``tbl_…``). Use :meth:`entity_id_for_label` with the table name.
 
         Args:
             entity_key: Case-insensitive entity key to look up.

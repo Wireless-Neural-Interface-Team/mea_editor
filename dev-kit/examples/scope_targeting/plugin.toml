@@ -7,11 +7,12 @@ api_version = 1
 entry = "main.py"
 placement = "entity_tab"
 selection_mode = "one_or_more"
-entity_keys = ["mea"]
+# Names as shown in the UI (case-insensitive), never internal keys.
+entity_keys = ["MEA"]
 
 [[plugin.when]]
-variant_keys = ["mea64"]
+variant_keys = ["MEA64"]
 
 [[plugin.when.fields]]
-key = "status"
+label = "Status"
 equals = "active"

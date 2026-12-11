@@ -1,51 +1,52 @@
 # Smoke test: load the plugin entry in an isolated worker subprocess.
 # Same runtime model as the NeuroRehab desktop client (venv worker).
 #
-# Usage:
-#   .\setup-dev.ps1          # first time
-#   .\smoke-worker.ps1
-#   .\smoke-worker.ps1 -Entry main.py -PluginId my_plugin
+# Usage (from the plugin folder, next to dev-kit/):
+#   ..\dev-kit\setup-dev.ps1          # first time
+#   ..\dev-kit\smoke-worker.ps1
+#   ..\dev-kit\smoke-worker.ps1 -Entry main.py -PluginId my_plugin
+# Or: .\dev-kit\smoke-worker.ps1 -Plugin .\my_plugin
 
 param(
+    [string]$Plugin = "",
     [string]$Entry = "",
     [string]$PluginId = ""
 )
 
 $ErrorActionPreference = "Stop"
-$Root = $PSScriptRoot
+$KitRoot = $PSScriptRoot
+. (Join-Path $KitRoot "kit-common.ps1")
+$Root = Resolve-PluginRoot -Plugin $Plugin -KitRoot $KitRoot
 $VenvPython = Join-Path $Root ".venv\Scripts\python.exe"
 
 if (-not (Test-Path $VenvPython)) {
-    Write-Error "Missing .venv/. Run .\setup-dev.ps1 first."
+    throw "Missing .venv/ in $Root. Run ..\dev-kit\setup-dev.ps1 first."
 }
 
-$tomlPath = Join-Path $Root "plugin.toml"
-if (-not (Test-Path $tomlPath)) {
-    Write-Error "Missing plugin.toml in $Root"
+if (-not $PluginId) {
+    $PluginId = Get-PluginTomlValue $Root "id"
 }
-
-$toml = Get-Content $tomlPath -Raw
-if (-not $PluginId -and $toml -match 'id\s*=\s*"([^"]+)"') {
-    $PluginId = $Matches[1]
-}
-if (-not $Entry -and $toml -match 'entry\s*=\s*"([^"]+)"') {
-    $Entry = $Matches[1]
+if (-not $Entry) {
+    $Entry = Get-PluginTomlValue $Root "entry"
 }
 if (-not $PluginId -or -not $Entry) {
-    Write-Error "Could not resolve plugin id/entry from plugin.toml."
+    throw "Could not resolve plugin id/entry from plugin.toml."
 }
 
 $entryPath = Join-Path $Root $Entry
 if (-not (Test-Path $entryPath)) {
-    Write-Error "Entry file not found: $Entry"
+    throw "Entry file not found: $Entry"
 }
 
-$env:NR_SDK_ROOT = $Root
+$pathSep = [System.IO.Path]::PathSeparator
+$env:NR_SDK_ROOT = $KitRoot
 $env:NR_PLUGIN_ROOT = $Root
 $env:NR_PLUGINS_ROOT = $Root
 $env:NR_PLUGIN_PYTHON = $VenvPython
-$env:PYTHONPATH = $Root
+$env:PYTHONPATH = "$Root$pathSep$KitRoot"
 $env:PYTHONUNBUFFERED = "1"
+# Bytecode caches go to the plugin folder: nothing is written in dev-kit/.
+$env:PYTHONPYCACHEPREFIX = Join-Path $Root ".pycache"
 
 $prevEap = $ErrorActionPreference
 $ErrorActionPreference = "Continue"
@@ -54,7 +55,7 @@ $pysideOk = ($LASTEXITCODE -eq 0)
 $ErrorActionPreference = $prevEap
 if ($pysideOk -and $pyside) {
     $env:NR_HOST_PYSIDE_PATH = ($pyside | Out-String).Trim()
-    $env:PYTHONPATH = "$Root;$($env:NR_HOST_PYSIDE_PATH)"
+    $env:PYTHONPATH = "$Root$pathSep$KitRoot$pathSep$($env:NR_HOST_PYSIDE_PATH)"
 }
 
 $pyCode = @"
@@ -103,7 +104,7 @@ $ErrorActionPreference = "Continue"
 $smokeCode = $LASTEXITCODE
 $ErrorActionPreference = $prevEap
 if ($smokeCode -ne 0) {
-    Write-Error "Worker smoke test failed for $PluginId ($Entry)."
+    throw "Worker smoke test failed for $PluginId ($Entry)."
 }
 
 Write-Host "Worker smoke test OK: $PluginId -> $Entry"

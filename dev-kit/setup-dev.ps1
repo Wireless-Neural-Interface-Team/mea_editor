@@ -1,22 +1,30 @@
-# Isolated dev environment — Python downloaded into the project (no system install required).
+# Isolated dev environment for ONE plugin (no system Python required).
 #
-# Usage: .\setup-dev.ps1
-# Python installed in .python/; virtual environment in .venv/
+# The dev-kit folder is never modified: uv, Python and the virtual environment
+# are created in the plugin folder, which sits next to dev-kit/.
+#
+# Usage (from the plugin folder):
+#   cd my_plugin
+#   ..\dev-kit\setup-dev.ps1
+# Or: .\dev-kit\setup-dev.ps1 -Plugin .\my_plugin
+#
+# Creates in the plugin folder: tools/ (uv), .python/, .uv-cache/, .venv/.
+# The SDK stays in dev-kit/neurorehab_plugin/: .venv points to it (a .pth file),
+# nothing is copied or built inside dev-kit/.
 
 param(
-    [string]$SdkPath = (Join-Path $PSScriptRoot "neurorehab_plugin"),
+    [string]$Plugin = "",
     [string]$PythonVersion = "3.11.7"
 )
 
 $ErrorActionPreference = "Stop"
-$PluginRoot = $PSScriptRoot
-Set-Location $PluginRoot
+$KitRoot = $PSScriptRoot
+. (Join-Path $KitRoot "kit-common.ps1")
+$PluginRoot = Resolve-PluginRoot -Plugin $Plugin -KitRoot $KitRoot
 
-if (-not (Test-Path (Join-Path $SdkPath "setup.py"))) {
-    Write-Error @"
-SDK not found: $SdkPath
-The neurorehab_plugin/ folder must be next to this script (all-in-one kit).
-"@
+$SdkPath = Join-Path $KitRoot "neurorehab_plugin"
+if (-not (Test-Path (Join-Path $SdkPath "__init__.py"))) {
+    throw "SDK not found: $SdkPath (the dev-kit folder is incomplete: download it again)."
 }
 
 function Get-UvExecutable {
@@ -37,19 +45,19 @@ function Get-UvExecutable {
     Remove-Item $zipPath -Force
 
     if (-not (Test-Path $uvExe)) {
-        Write-Error "uv.exe not found after extraction in $toolsDir"
+        throw "uv.exe not found after extraction in $toolsDir"
     }
     return $uvExe
 }
 
 $uv = Get-UvExecutable
-$pythonHome = Join-Path $PluginRoot ".python"
-$uvCache = Join-Path $PluginRoot ".uv-cache"
-$venvPython = Join-Path $PluginRoot ".venv\Scripts\python.exe"
+$venvDir = Join-Path $PluginRoot ".venv"
+$venvPython = Join-Path $venvDir "Scripts\python.exe"
 
-$env:UV_PYTHON_INSTALL_DIR = $pythonHome
-$env:UV_CACHE_DIR = $uvCache
+$env:UV_PYTHON_INSTALL_DIR = Join-Path $PluginRoot ".python"
+$env:UV_CACHE_DIR = Join-Path $PluginRoot ".uv-cache"
 
+Write-Host "Plugin folder: $PluginRoot"
 Write-Host "Installing Python $PythonVersion in .python/ ..."
 # uv writes progress to stderr; exit code is the authority.
 $prevEap = $ErrorActionPreference
@@ -57,23 +65,48 @@ $ErrorActionPreference = "Continue"
 try {
     & $uv python install $PythonVersion
     if ($LASTEXITCODE -ne 0) {
-        Write-Error "uv python install failed with exit $LASTEXITCODE"
+        throw "uv python install failed with exit $LASTEXITCODE"
     }
 
     if (-not (Test-Path $venvPython)) {
         Write-Host "Creating .venv/ with this Python..."
-        & $uv venv .venv --python $PythonVersion
+        & $uv venv $venvDir --python $PythonVersion
         if ($LASTEXITCODE -ne 0) {
-            Write-Error "uv venv failed with exit $LASTEXITCODE"
+            throw "uv venv failed with exit $LASTEXITCODE"
         }
     } else {
         Write-Host ".venv/ already exists."
     }
 
-    Write-Host "Installing dev dependencies (requirements-dev.txt) in .venv/ ..."
-    & $uv pip install --python $venvPython -r requirements-dev.txt
+    # Make the SDK importable without installing it into dev-kit/, and send
+    # bytecode caches to <plugin>/.pycache so nothing is written in dev-kit/.
+    # Single quotes only: Windows PowerShell strips double quotes from native args.
+    $linkCode = @'
+import pathlib, sys, sysconfig
+kit, plugin = sys.argv[1], sys.argv[2]
+cache = str(pathlib.Path(plugin) / '.pycache')
+pth = pathlib.Path(sysconfig.get_paths()['purelib']) / 'neurorehab_dev_kit.pth'
+pth.write_text(
+    kit + '\n'
+    + f'import sys; sys.pycache_prefix = sys.pycache_prefix or {cache!r}\n',
+    encoding='utf-8',
+)
+'@
+    & $venvPython -c $linkCode $KitRoot $PluginRoot
     if ($LASTEXITCODE -ne 0) {
-        Write-Error "uv pip install failed with exit $LASTEXITCODE"
+        throw "Could not link the SDK into .venv/"
+    }
+    Write-Host "SDK linked from $SdkPath"
+
+    foreach ($name in @("requirements.txt", "requirements-dev.txt")) {
+        $path = Join-Path $PluginRoot $name
+        if (Test-HasRequirements $path) {
+            Write-Host "Installing $name in .venv/ ..."
+            & $uv pip install --python $venvPython -r $path
+            if ($LASTEXITCODE -ne 0) {
+                throw "uv pip install -r $name failed with exit $LASTEXITCODE"
+            }
+        }
     }
 } finally {
     $ErrorActionPreference = $prevEap
@@ -81,8 +114,8 @@ try {
 
 Write-Host ""
 Write-Host "Ready."
-Write-Host "  Python: .venv\Scripts\python.exe"
-Write-Host "  Activate: .\.venv\Scripts\Activate.ps1"
-Write-Host "  Worker smoke test: .\smoke-worker.ps1"
-Write-Host "  Guide: GUIDE.md"
-Write-Host "  Publish: .\prepare-publish.ps1"
+Write-Host "  Python: $venvPython"
+Write-Host "  Activate: .\.venv\Scripts\Activate.ps1   (from the plugin folder)"
+Write-Host "  Worker smoke test: ..\dev-kit\smoke-worker.ps1"
+Write-Host "  Publish: ..\dev-kit\prepare-publish.ps1"
+Write-Host "  Guide: ..\dev-kit\GUIDE.md"

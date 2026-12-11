@@ -60,29 +60,60 @@ Read-only extensions for the NeuroRehab database desktop client.
 
 ## Quick start
 
+### Rule: never modify `dev-kit/` — develop the plugin next to it
+
+> **The `dev-kit/` folder must not be modified.** Do not edit, add, or delete
+> anything in it (no plugin code, no `plugin.toml`, no venv). Each plugin is
+> developed in **its own folder next to `dev-kit/`** (same parent folder),
+> named after the plugin id.
+>
+> ```
+> Documents/
+> ├── dev-kit/        # the kit: SDK, scripts, examples, templates — read only
+> ├── my_plugin/      # your plugin: plugin.toml, main.py, .venv/, publish/
+> └── other_plugin/   # another plugin, same kit
+> ```
+>
+> The kit scripts enforce it: they refuse a plugin folder inside `dev-kit/`
+> or anywhere other than next to it, and they write only into the plugin
+> folder (`tools/`, `.python/`, `.venv/`, `.pycache/`, `publish/`). To update
+> the kit, replace the whole `dev-kit/` folder (**Download dev-kit…** again):
+> your plugins are not touched.
+
 ### Get the kit
 
 - **From NeuroRehab (recommended):** **Plugins → Download dev-kit…**
-  - Name the project folder after the **plugin id** (lowercase, digits, underscore).
-  - Choose a parent folder. The kit is extracted **into that named folder**
-    (SDK, scripts, starter `plugin.toml` / `main.py` at the root).
-  - **This folder is the plugin.** Edit it in place. Do **not** add a nested
-    `dev-kit/` subdirectory.
+  - Enter the **plugin id** (lowercase, digits, underscore).
+  - Choose a parent folder (e.g. Documents). NeuroRehab creates
+    `dev-kit/` and, next to it, your plugin folder from the kit's
+    `templates/starter/` (with `id` set). An existing plugin folder is
+    left unchanged; an existing `dev-kit/` is replaced.
   - Admins publish kit updates with **Publish dev-kit to server…**.
-- **Download for editing** (Plugins tab, per row): same layout — one folder
-  named after the plugin, catalog sources overlaid on the kit. Ready to run
-  `setup-dev` and `prepare-publish`.
-- **From the Git repo:** `cd plugins ; .\assemble-kit.ps1 -OutputDir "C:\Projects\my_plugin" -PluginId "my_plugin"`.
+- **Another plugin with the same kit:** `.\dev-kit\new-plugin.ps1 -PluginId other_plugin`
+  (macOS/Linux: `./dev-kit/new-plugin.sh other_plugin`) creates `other_plugin/` next to `dev-kit/`.
+- **From the Git repo:** `cd plugins ; .\assemble-kit.ps1 -OutputDir "C:\Projects" -PluginId "my_plugin"`
+  creates `C:\Projects\dev-kit\` and `C:\Projects\my_plugin\`.
 
 ### Develop
 
+Run the kit scripts **from the plugin folder** (they act on the current
+folder; or pass `-Plugin ..\my_plugin` / a folder argument on macOS/Linux):
+
 ```powershell
 cd my_plugin
-.\setup-dev.ps1
-.\smoke-worker.ps1
+..\dev-kit\setup-dev.ps1        # tools/, .python/, .venv/ in my_plugin/
+..\dev-kit\smoke-worker.ps1
 # edit plugin.toml + main.py  (id must match the folder name)
-.\prepare-publish.ps1
+..\dev-kit\prepare-publish.ps1  # → my_plugin/publish/
 ```
+
+macOS / Linux: `../dev-kit/setup-dev.sh`, `../dev-kit/smoke-worker.sh`,
+`../dev-kit/prepare-publish.sh`.
+
+`setup-dev` does not install or build anything inside `dev-kit/`: the
+plugin's `.venv` points to `dev-kit/neurorehab_plugin/` (a `.pth` file), so
+`import neurorehab_plugin` works in the venv and your IDE. It installs the
+plugin's `requirements.txt` and, if present, `requirements-dev.txt`.
 
 Install `publish/` in NeuroRehab: **Plugins → Import plugin to database…** (server upload).
 Then in the **Plugins** tab, check **To install** for the plugin and click **Apply changes**
@@ -115,22 +146,29 @@ should read naturally in English.
 ## Project layout
 
 ```
-my_plugin/                 # folder name = plugin.toml id
-├── plugin.toml            # manifest (published)
-├── main.py                # entry point (published)
-├── requirements.txt       # runtime deps (published if present)
-├── other_module.py        # optional helpers (published)
-├── neurorehab_plugin/     # SDK — dev only
-├── examples/              # patterns — not published
-├── GUIDE.md
-├── setup-dev.ps1
-└── prepare-publish.ps1    # → publish/ for Import plugin to database…
+Documents/
+├── dev-kit/                   # never modify
+│   ├── neurorehab_plugin/     # SDK — dev only, never published
+│   ├── examples/              # patterns to copy into your plugin folder
+│   ├── templates/starter/     # starter plugin (copied by new-plugin / Download dev-kit…)
+│   ├── GUIDE.md, README.md, SECURITY.md, CHANGELOG.md, VERSION
+│   ├── setup-dev.ps1 / .sh
+│   ├── smoke-worker.ps1 / .sh
+│   ├── prepare-publish.ps1 / .sh
+│   └── new-plugin.ps1 / .sh
+└── my_plugin/                 # folder name = plugin.toml id
+    ├── plugin.toml            # manifest (published)
+    ├── main.py                # entry point (published)
+    ├── requirements.txt       # runtime deps (published if present)
+    ├── other_module.py        # optional helpers (published)
+    ├── .venv/ .python/ tools/ # generated by setup-dev — not published
+    └── publish/               # generated by prepare-publish → Import plugin to database…
 ```
 
-All of these files live at the **project root**. Do not nest a `dev-kit/` folder
-inside `my_plugin/`. `prepare-publish.ps1` copies only `plugin.toml`,
-`requirements.txt`, the `entry` file, and other `*.py` at the project root
-(not `examples/`). That `publish/` folder is what you import into the database.
+Your code lives **only** in `my_plugin/`. `prepare-publish` copies only
+`plugin.toml`, `requirements.txt`, the `entry` file, other `*.py` at the
+plugin folder root, and root packages (folders with `__init__.py`). That
+`publish/` folder is what you import into the database.
 
 ---
 
@@ -149,14 +187,19 @@ selection_mode = "optional"     # see table below
 # run_trigger = "manual"        # manual (default) | on_select
 # selection_ui = "enable"       # none | enable | rebuild — see table below
 
-# entity_keys = ["mea"]         # table tabs: omit = all except Inventory; Home: declare readable tables
+# entity_keys = ["MEA"]         # table NAMES as shown in the UI; omit = all except Inventory; Home: declare readable tables
 
 # [[plugin.when]]
-# variant_keys = ["mea64"]
+# variant_keys = ["MEA64"]      # subtype NAMES as shown in the UI
 # [[plugin.when.fields]]
-# key = "status"
+# label = "Status"              # attribute LABEL as shown in the UI
 # equals = "active"
 ```
+
+Targeting uses only the names users see (case-insensitive), never internal
+keys. Users do not see keys, and new elements get opaque keys (`tbl_…`,
+`sub_…`, `att_…`). Renaming a table or subtype in the app therefore changes
+which plugins apply to it, exactly as a user would expect.
 
 ### `version` (package versioning)
 
@@ -316,20 +359,68 @@ def on_file_chosen(
 
 See [examples/form_file_assist](examples/form_file_assist/).
 
+### `on_form_changed(api, context, ui, *, …)` — live draft
+
+Optional. Called while the user edits an open **Add / Edit / Duplicate**
+form: about 350 ms after they stop typing or clicking, the host sends the
+current draft if it differs from the last one sent. Values filled by the host
+itself (form loading, plugin suggestions) are not reported.
+
+Detection: the entry file must define `def on_form_changed`. Same targeting
+rules as `on_file_chosen`.
+
+```python
+def on_form_changed(
+    api,
+    context,
+    ui,
+    *,
+    changed_fields: list[str],  # field keys changed since the last call
+    draft: dict,                # every non-File value currently in the form
+    draft_displays: dict | None = None,  # related labels only (raw text)
+    variant_id: int | None,
+    form_mode: str,             # "add" | "edit" | "duplicate"
+):
+    # Keys are field keys: resolve labels once with api.field_key_for_label
+    # and cache them — do not call the API on every keystroke.
+    first, last, full = _keys(api, context)
+    if first in changed_fields or last in changed_fields:
+        name = f"{draft.get(first) or ''} {draft.get(last) or ''}".strip()
+        return {"suggested_values": {full: name}}
+    return None
+```
+
+| Rule | Detail |
+|------|--------|
+| `draft` | Keyed by field key. Scalars stay plain. **User / Reference** values are `{ "id": <related row id>, "label": "<related label raw text>" }`; **multi** variants are a list of those objects. File fields are not included; a changed File path appears in `changed_fields` only |
+| `draft_displays` | Optional parallel map: related labels only (raw UI text, or list of texts for multi). Same strings as each draft entry's `label` |
+| `changed_fields` | May be empty when only the subtype changed (compare `variant_id`) |
+| Return | Same as `on_file_chosen`; suggestions never trigger another call |
+| Speed | Called on the UI's critical path: return quickly, no slow I/O |
+| DB writes | Forbidden — read-only API; host never auto-submits the form |
+
+See [examples/form_change_watch](examples/form_change_watch/).
+
 ---
 
 ## `PluginContext`
 
 | Field | Meaning |
 |-------|---------|
-| `entity_key` | Current table identifier |
+| `entity_label` / `entity_label_plural` | Current table name, as shown in the UI |
 | `selected_records` | All selected rows |
-| `applicable_records` | Rows matching `[[plugin.when]]` rules |
-| `primary_variant_key` | Sub-type of primary row |
+| `row_scope` | `selection` (default) or `table` |
+| `table_records` | Loaded rows of the current table when `row_scope = "table"` |
+| `watched_records` | The rows to inspect: selection or loaded table |
+| `applicable_records` | Watched rows matching `[[plugin.when]]` rules |
+| `primary_variant_label` | Subtype name of the primary row |
 | `plugin_id` / `plugin_root` / `plugin_python` | Install paths |
 | `username` | Logged-in user |
 
-Each `PluginRecord` has `id` (table-local `#N`, not the global PK), `entity_id`, `display_label`, `data` (reference fields also store table-local target ids), `variant_key`, …
+`entity_key` and `primary_variant_key` are **deprecated**: they are internal
+keys users never see. Compare names (`entity_label…`, `primary_variant_label`).
+
+Each `PluginRecord` has `id` (table-local `#N`, not the global PK), `entity_id`, `display_label`, `data` (keyed by field key; reference fields also store table-local target ids), `variant_label` (subtype name), … (`variant_key` is deprecated).
 
 Reference values are converted with the record's own subtype first, so a key shared by several subtypes gets the right type; keys left by a previous subtype are still converted. A single reference whose target row was purged is `None`; purged ids are dropped from a multi-reference list.
 
@@ -345,7 +436,7 @@ Read-only. Common calls:
 | Category | Methods |
 |----------|---------|
 | Records | `get_record`, `get_field`, `get_fields` |
-| Schema | `list_entity_defs`, `load_schema`, `entity_id_for_key`, `field_key_for_label` |
+| Schema | `list_entity_defs`, `load_schema`, `entity_id_for_label`, `field_key_for_label` (`entity_id_for_key` is deprecated) |
 | Files | `list_files`, `list_files_for_field_keys`, `list_files_for_records`, `find_files`, `download_file`, `download_bytes`, `save_file_to_temp`, `open_file`, `open_files`, `open_files_for_records` |
 | File lookup | `get_record_file_by_path` (resolve a stored path / `neurorehab-file:` key, including rich-text images) |
 | Folders | `folder_tree`, `list_folders`, `list_folders_for_field_keys`, `list_folders_for_records` |
@@ -356,7 +447,7 @@ Read-only. Common calls:
 Single- and **multi-reference** attribute values are included in incoming /
 outgoing graphs (a multi-reference may yield several targets for one field).
 
-`folder_tree`, `list_files`, and `list_folders` take the attribute **key**. Users see the label, so resolve it first. `folder_tree` loads folders and files in one batch. It is the same arborescence as the record panel. A file dict from that tree is read-only input for `open_file`, `save_file_to_temp`, or `download_file`.
+`folder_tree`, `list_files`, and `list_folders` take the attribute **key**. Users see the label, so resolve it first with `field_key_for_label` and never write a key in the plugin: new attributes get opaque keys (`att_…`). `folder_tree` loads folders and files in one batch. It is the same arborescence as the record panel. A file dict from that tree is read-only input for `open_file`, `save_file_to_temp`, or `download_file`.
 
 `find_files(record_id, name="scan.dcm")` resolves a file in one request. `open_file` / `save_file_to_temp` always stream a new copy from the server to disk. A previous local file for the same storage key is not reused. `download_file` still returns the whole content in memory for plugins that parse it.
 
@@ -379,7 +470,7 @@ The label match ignores case and surrounding spaces. If two subtypes share the l
 (max 50 per request) instead of looping `get_record` / `list_files` individually.
 The SDK keeps a **keep-alive** HTTP connection and reconnects on transient errors.
 
-**Forbidden:** write-like prefixes (`create_*`, `update_*`, `delete_*`, `set_*`, `store_*`, `save_*`, `apply_*`, `run_*`, `restore_*`, `provision_*`, `sync_*`, `install_*`, `upload_*`, `clear_*`, `purge_*`, `grant_*`, `revoke_*`, `touch_*`, `import_*`, `hard_*`, `duplicate_*`, `reorder_*`, `export_*`, `rename_*`, `copy_*`), team/account lookups (`list_app_users`, `list_team_member_combo_items`, `list_team_member_name_parts`, …), and automatic-action ops (`save_variant_automation_rules`, `list_automation_rule_history`, …) → `PluginWriteForbiddenError`. Spreadsheet subtype import and File/Folder **rename** are desktop-only: plugins cannot create subtypes or rows, nor rename stored files/folders. The server whitelist (`core/plugin/readonly_ops.py`, **25** read ops) is the final gate.
+**Forbidden:** write-like prefixes (`create_*`, `update_*`, `delete_*`, `set_*`, `store_*`, `save_*`, `apply_*`, `run_*`, `restore_*`, `provision_*`, `sync_*`, `install_*`, `upload_*`, `clear_*`, `purge_*`, `grant_*`, `revoke_*`, `touch_*`, `import_*`, `hard_*`, `duplicate_*`, `reorder_*`, `export_*`, `rename_*`, `copy_*`), team/account lookups (`list_app_users`, `list_team_member_combo_items`, `list_team_member_name_parts`, …), and automatic-action ops for subtypes and tables (`save_variant_automation_rules`, `save_entity_automation_rules`, `list_automation_rule_history`, `list_entity_automation_rule_history`, …) → `PluginWriteForbiddenError`. Spreadsheet subtype import and File/Folder **rename** are desktop-only: plugins cannot create subtypes or rows, nor rename stored files/folders. The server whitelist (`core/plugin/readonly_ops.py`, **25** read ops) is the final gate.
 
 Linked records (references in both directions) are readable when tied to the
 selection. See [examples/outgoing_references/](examples/outgoing_references/).
@@ -660,11 +751,13 @@ Env vars during execution: `NR_PLUGIN_ID`, `NR_PLUGIN_ROOT`, `NR_PLUGIN_PYTHON`,
 
 ## Publish & install
 
+From the plugin folder (next to `dev-kit/`):
+
 ```powershell
-.\prepare-publish.ps1
+..\dev-kit\prepare-publish.ps1     # macOS/Linux: ../dev-kit/prepare-publish.sh
 ```
 
-Verify **`publish/plugin.toml`**:
+Verify **`publish/plugin.toml`** (in the plugin folder):
 
 ```toml
 version = "1.0.0"             # bump for each new catalog release
@@ -691,7 +784,6 @@ to build the venv locally (`plugins/venvs/<id>@<version>/`).
 | **To install** | Cross toggle — mark this **version** for local install |
 | **To uninstall** | Cross toggle — mark this **version** for local removal |
 | **Favorite** | Personal shortcut (per signed-in user, per version) |
-| **Download** | Complete project folder named after the plugin id (kit + sources at the root; no nested `dev-kit/`) |
 | **Delete** | Remove this **version** from the server catalog (admins) |
 
 Sections: **Favorites** and **Other plugins**. Inactive action columns are grayed per row.
@@ -709,6 +801,9 @@ worker isolation, and the non-blocking host contract. Test with a non-admin acco
 
 ## Regenerate SDK (maintainers)
 
+Maintainers only, in the repository copy `plugins/dev-kit/` (the source of
+the kit). A downloaded `dev-kit/` is never modified: download it again instead.
+
 ```powershell
 .\sync-sdk.ps1
 ```
@@ -720,12 +815,13 @@ worker isolation, and the non-blocking host contract. Test with a non-admin acco
 From repo `plugins/`:
 
 ```powershell
-.\assemble-kit.ps1                              # sync SDK + VERSION + dist zip
-.\assemble-kit.ps1 -OutputDir "C:\Projects\my_plugin" -PluginId "my_plugin"
+.\assemble-kit.ps1                                         # sync SDK + VERSION + dist zip
+.\assemble-kit.ps1 -OutputDir "C:\Projects" -PluginId "my_plugin"   # C:\Projects\dev-kit + C:\Projects\my_plugin
 ```
 
 Publish the shared kit for workstations:
 
 1. `.\assemble-kit.ps1` → `plugins/dist/neurorehab-dev-kit.zip`
 2. NeuroRehab → **Plugins → Publish dev-kit to server…**
-3. Developers use **Download dev-kit…** and name the folder after their plugin id
+3. Developers use **Download dev-kit…** with their plugin id: they get
+   `dev-kit/` plus their plugin folder next to it

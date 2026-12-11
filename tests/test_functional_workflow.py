@@ -104,6 +104,18 @@ class FunctionalWorkflowTests(unittest.TestCase):
         self.assertTrue(self.editor.electrode_view.sceneRect().isValid())
         self.assertTrue(self.editor.pads_map_view.sceneRect().isValid())
 
+    def test_left_view_fits_electrodes_not_the_pad_ring(self) -> None:
+        self._make_grid(8, 8)
+        self.editor._add_marker_at(-5000.0, -5000.0)
+        self._show_and_fit_maps()
+        visible = self.editor.electrode_view.visible_scene_rect()
+        electrodes = self.editor._electrode_bounds_rect()
+        self.assertTrue(visible.contains(electrodes))
+        self.assertFalse(visible.contains(self.editor._pad_bounds_rect()))
+        self.assertFalse(visible.contains(self.editor._marker_bounds_rect()))
+        self.assertGreater(electrodes.width() / visible.width(), 0.35)
+        self.assertGreater(electrodes.height() / visible.height(), 0.35)
+
     def test_new_array_dialog_values_match_widgets(self) -> None:
         dialog = NewArrayDialog()
         dialog.rows_spin.setValue(4)

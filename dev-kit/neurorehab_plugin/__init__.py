@@ -11,9 +11,9 @@ Security model summary (see individual modules for details):
 - All server communication goes through
   :class:`~neurorehab_plugin.transport.PluginTransport`, restricted to
   ``/api/v1/plugin/*`` routes.
-- :class:`PluginApi` blocks any operation whose name looks like a write,
-  and automatically scopes every call to ``allowed_record_ids`` derived
-  from the host-provided :class:`PluginContext`.
+- :class:`PluginApi` blocks any operation whose name looks like a write;
+  the server scopes every call to the ``allowed_record_ids`` the host
+  embedded in the plugin token.
 - Plugin UI code never touches the host's Qt objects directly; it goes
   through the :class:`PluginUi` protocol. Host chrome mutations are limited
   to buttons in named zones; dialogs and floating windows are worker-local.

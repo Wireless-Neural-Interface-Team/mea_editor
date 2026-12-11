@@ -1,12 +1,20 @@
-# Creates the publish/ folder with only the files to install in NeuroRehab.
+# Creates <plugin folder>/publish/ with only the files to install in NeuroRehab.
 # Includes: plugin.toml, requirements.txt, root *.py, root packages (__init__.py).
 # Excludes: .venv, neurorehab_plugin, examples, scripts, caches.
+# Reads the plugin folder (next to dev-kit/); never writes into dev-kit/.
 #
-# Usage: .\prepare-publish.ps1
+# Usage (from the plugin folder):  ..\dev-kit\prepare-publish.ps1
+# Or:                              .\dev-kit\prepare-publish.ps1 -Plugin .\my_plugin
 # Then install publish/ in NeuroRehab (Plugins > Import plugin to database...).
 
+param(
+    [string]$Plugin = ""
+)
+
 $ErrorActionPreference = "Stop"
-$Root = $PSScriptRoot
+$KitRoot = $PSScriptRoot
+. (Join-Path $KitRoot "kit-common.ps1")
+$Root = Resolve-PluginRoot -Plugin $Plugin -KitRoot $KitRoot
 $PublishDir = Join-Path $Root "publish"
 
 if (Test-Path $PublishDir) {
@@ -47,8 +55,9 @@ Get-ChildItem -Path $Root -Filter "*.py" -File | ForEach-Object {
 # Root Python packages (directories with __init__.py). examples/, .venv,
 # neurorehab_plugin/, publish/, and cache dirs are never published.
 $skipPackageDirs = @(
-    ".venv", "__pycache__", "examples", "neurorehab_plugin", "publish",
-    "scripts", ".git", ".pytest_cache", ".mypy_cache", ".ruff_cache"
+    ".venv", ".python", ".uv-cache", "tools", "__pycache__", "examples",
+    "neurorehab_plugin", "publish", "scripts", ".git", ".pytest_cache",
+    ".mypy_cache", ".ruff_cache"
 )
 function Copy-PublishTree([string]$Source, [string]$Dest) {
     New-Item -ItemType Directory -Path $Dest -Force | Out-Null
@@ -66,16 +75,6 @@ Get-ChildItem -Path $Root -Directory | ForEach-Object {
     if ($skipPackageDirs -contains $_.Name) { return }
     if (-not (Test-Path (Join-Path $_.FullName "__init__.py"))) { return }
     Copy-PublishTree $_.FullName (Join-Path $PublishDir $_.Name)
-}
-
-# This kit sits inside the mea_editor repo. Publish the sibling package so the
-# installed plugin can launch the same local editor.
-$localMea = Join-Path $Root "mea_editor\__init__.py"
-if (-not (Test-Path $localMea)) {
-    $siblingMea = Join-Path (Split-Path $Root -Parent) "mea_editor"
-    if (Test-Path (Join-Path $siblingMea "__init__.py")) {
-        Copy-PublishTree $siblingMea (Join-Path $PublishDir "mea_editor")
-    }
 }
 
 # examples/ is never published (patterns for development only).

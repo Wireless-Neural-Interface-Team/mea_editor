@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
-# Creates publish/ with only the files to install in NeuroRehab.
+# Creates <plugin folder>/publish/ with only the files to install in NeuroRehab.
+# Reads the plugin folder (next to dev-kit/); never writes into dev-kit/.
+#
+# Usage (from the plugin folder):  ../dev-kit/prepare-publish.sh
+# Or:                              ./dev-kit/prepare-publish.sh ./my_plugin
 
 set -euo pipefail
-ROOT="$(cd "$(dirname "$0")" && pwd)"
+KIT_ROOT="$(cd "$(dirname "$0")" && pwd -P)"
+# shellcheck source=kit-common.sh
+source "$KIT_ROOT/kit-common.sh"
+resolve_plugin_root "${1:-}"
+ROOT="$PLUGIN_ROOT"
 PUBLISH_DIR="$ROOT/publish"
 
 rm -rf "$PUBLISH_DIR"
@@ -21,7 +29,8 @@ fi
 
 ENTRY="main.py"
 if [[ -f "$ROOT/plugin.toml" ]]; then
-  MATCHED="$(grep -E '^\s*entry\s*=' "$ROOT/plugin.toml" | head -n1 | sed -E 's/.*=\s*"([^"]+)".*/\1/')"
+  # POSIX classes only: BSD sed/grep (macOS) do not support \s.
+  MATCHED="$(grep -E '^[[:space:]]*entry[[:space:]]*=' "$ROOT/plugin.toml" | head -n1 | sed -E 's/.*=[[:space:]]*"([^"]+)".*/\1/')"
   if [[ -n "$MATCHED" ]]; then
     ENTRY="$MATCHED"
   fi
@@ -63,7 +72,7 @@ for dir in "$ROOT"/*/; do
   [[ -d "$dir" ]] || continue
   base="$(basename "$dir")"
   case "$base" in
-    .venv|__pycache__|examples|neurorehab_plugin|publish|scripts|.git|.pytest_cache|.mypy_cache|.ruff_cache)
+    .venv|.python|.uv-cache|tools|__pycache__|examples|neurorehab_plugin|publish|scripts|.git|.pytest_cache|.mypy_cache|.ruff_cache)
       continue
       ;;
   esac
@@ -71,19 +80,10 @@ for dir in "$ROOT"/*/; do
   copy_publish_tree "$dir" "$PUBLISH_DIR/$base"
 done
 
-# This kit sits inside the mea_editor repo. Publish the sibling package so the
-# installed plugin can launch the same local editor.
-if [[ ! -f "$ROOT/mea_editor/__init__.py" ]]; then
-  sibling_mea="$(cd "$ROOT/.." && pwd)/mea_editor"
-  if [[ -f "$sibling_mea/__init__.py" ]]; then
-    copy_publish_tree "$sibling_mea" "$PUBLISH_DIR/mea_editor"
-  fi
-fi
-
 if ! grep -qE 'selection_mode[[:space:]]*=' "$PUBLISH_DIR/plugin.toml"; then
   echo "WARNING: published plugin.toml has no selection_mode (default one_or_more)." >&2
   echo "Add selection_mode = \"optional\" if the button should stay visible without selection." >&2
-elif grep -qE '^\s*#\s*selection_mode[[:space:]]*=' "$PUBLISH_DIR/plugin.toml"; then
+elif grep -qE '^[[:space:]]*#[[:space:]]*selection_mode[[:space:]]*=' "$PUBLISH_DIR/plugin.toml"; then
   echo "WARNING: selection_mode is commented out in source plugin.toml." >&2
   echo "Uncomment the line before publishing." >&2
 fi
